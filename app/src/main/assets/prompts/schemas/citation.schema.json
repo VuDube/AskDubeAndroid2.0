@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VerifiedCitation",
+  "type": "object",
+  "required": ["chunkId", "documentId", "documentTitle", "pageNumber", "paragraphRange", "quoteExcerpt", "sha256Prefix", "ocrDerived", "verifiedInLocalStore"],
+  "properties": {
+    "chunkId": { "type": "string" },
+    "documentId": { "type": "string" },
+    "documentTitle": { "type": "string" },
+    "pageNumber": { "type": "integer", "minimum": 0 },
+    "paragraphRange": { "type": "string" },
+    "quoteExcerpt": { "type": "string" },
+    "sha256Prefix": { "type": "string", "minLength": 8 },
+    "ocrDerived": { "type": "boolean" },
+    "verifiedInLocalStore": { "type": "boolean" }
+  }
+}

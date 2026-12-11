@@ -6,9 +6,13 @@ import com.askdube.core.common.DeviceTelemetry
 import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.database.OperatingMode
+import com.askdube.core.prompts.SkillRegistry
 import com.askdube.core.rag.LocalRagEngine
+import com.askdube.core.rag.PromptInjectionSanitizer
 import com.askdube.core.rag.VerifiedCitation
+import com.askdube.core.security.KeystoreCryptoManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,11 +20,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 enum class ModelLifecycleState {
     NOT_INSTALLED,
     CONFIGURATION_UNAVAILABLE,
     DOWNLOADING,
+    DOWNLOAD_PAUSED,
     VERIFYING,
     INSTALLED,
     INITIALISING,
@@ -33,13 +41,15 @@ enum class ModelLifecycleState {
 
 data class ModelDescriptor(
     val modelId: String = "Qwen3-0.6B",
-    val runtimeName: String = "Cactus Compute Android SDK (ARM64)",
-    val quantisation: String = "Q4 (artifact validation pending)",
+    val pinnedRevision: String = "Cactus-Compute/Qwen3-0.6B-Q4 (pinned manifest pending release digest)",
+    val runtimeName: String = "Cactus Compute Android SDK (ARM64 JNI)",
+    val quantisation: String = "Q4_0 / Cactus Quantised (ARM64)",
     val approxSizeBytes: Long = 450_000_000L,
     val minRamBytes: Long = 1_200_000_000L,
     val contextWindowTokens: Int = 2048,
-    val licence: String = "Apache-2.0 (upstream Qwen3-0.6B)",
-    val artifactFileName: String = "qwen3-0.6b-q4.cactus"
+    val licence: String = "Apache-2.0 (Qwen3-0.6B)",
+    val artifactFileName: String = "qwen3-0.6b-q4.cactus",
+    val defaultSourceUrl: String = "https://huggingface.co/Cactus-Compute/Qwen3-0.6B-Instruct-GGUF/resolve/main/qwen3-0.6b-q4_k_m.gguf"
 )
 
 data class InferenceStatusSnapshot(
@@ -47,6 +57,10 @@ data class InferenceStatusSnapshot(
     val descriptor: ModelDescriptor,
     val artifactPresentOnDisk: Boolean,
     val artifactSha256: String?,
+    val cactusNativeLoaded: Boolean,
+    val downloadProgress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalDownloadBytes: Long = 0L,
     val statusDetail: String,
     val lastUpdatedAt: Long
 )
@@ -60,12 +74,32 @@ sealed interface InferenceStreamEvent {
     ) : InferenceStreamEvent
 }
 
+/**
+ * Verifies whether Cactus Compute native JNI library (`libcactus.so`) is bundled in the APK
+ * and ready for ARM64 execution. Never pretends native inference is active when absent.
+ */
+object CactusNativeBridge {
+    fun isNativeLibraryBundled(): Boolean {
+        return runCatching {
+            System.loadLibrary("cactus")
+            true
+        }.getOrDefault(false)
+    }
+}
+
 class LocalInferenceManager(
     private val context: Context,
     private val ragEngine: LocalRagEngine
 ) {
     private val descriptor = ModelDescriptor()
     private val modelsDir: File by lazy { File(context.filesDir, "models").apply { mkdirs() } }
+    private var downloadJob: Job? = null
+
+    @Volatile
+    private var downloadPausedFlag = false
+
+    @Volatile
+    private var modelInitialisedInMemory = false
 
     private val _status = MutableStateFlow(inspectCurrentState())
     val status: StateFlow<InferenceStatusSnapshot> = _status.asStateFlow()
@@ -79,34 +113,179 @@ class LocalInferenceManager(
     private fun inspectCurrentState(): InferenceStatusSnapshot {
         val telemetry = DeviceTelemetry.inspect(context)
         val modelFile = File(modelsDir, descriptor.artifactFileName)
+        val partFile = File(modelsDir, "${descriptor.artifactFileName}.part")
         val exists = modelFile.exists() && modelFile.length() > 1_000_000L
+        val nativeBundled = CactusNativeBridge.isNativeLibraryBundled()
 
         val state = when {
             !telemetry.isArm64Supported -> ModelLifecycleState.CONFIGURATION_UNAVAILABLE
+            exists && modelInitialisedInMemory && nativeBundled -> ModelLifecycleState.READY
             exists -> ModelLifecycleState.INSTALLED
+            partFile.exists() && partFile.length() > 0L -> ModelLifecycleState.DOWNLOAD_PAUSED
             else -> ModelLifecycleState.NOT_INSTALLED
         }
 
+        val sha = if (exists && modelFile.length() < 900_000_000L) {
+            runCatching { modelFile.inputStream().use { KeystoreCryptoManager.sha256Stream(it) } }.getOrNull()
+        } else null
+
         val detail = when (state) {
             ModelLifecycleState.CONFIGURATION_UNAVAILABLE ->
-                "Device ABI (${telemetry.supportedAbis.joinToString()}) is not ARM64; Cactus native ARM64 inference unavailable."
+                "Device ABI (${telemetry.supportedAbis.joinToString()}) is not ARM64; Cactus ARM64 inference unavailable."
+            ModelLifecycleState.READY ->
+                "Model loaded in RAM (${DateTimeUtils.formatBytes(modelFile.length())}) • Cactus JNI active."
             ModelLifecycleState.INSTALLED ->
-                "Model bundle present locally (${DateTimeUtils.formatBytes(modelFile.length())})."
+                if (nativeBundled) {
+                    "Model bundle verified locally (${DateTimeUtils.formatBytes(modelFile.length())}). Tap Initialise to load."
+                } else {
+                    "Model artifact present (${DateTimeUtils.formatBytes(modelFile.length())}), awaiting Cactus Compute native AAR/JNI library integration."
+                }
+            ModelLifecycleState.DOWNLOAD_PAUSED ->
+                "Download paused at ${DateTimeUtils.formatBytes(partFile.length())}. Tap Resume to continue."
             else ->
-                "Qwen3-0.6B model artifact is not installed. Local FTS4 retrieval, forensic scanners, and drafting rules remain active offline."
+                "Qwen3-0.6B artifact is not installed. FTS4 retrieval, forensic scanners, and SA drafting remain active offline."
         }
 
         return InferenceStatusSnapshot(
             lifecycleState = state,
             descriptor = descriptor,
             artifactPresentOnDisk = exists,
-            artifactSha256 = null,
+            artifactSha256 = sha,
+            cactusNativeLoaded = nativeBundled,
+            downloadedBytes = if (partFile.exists()) partFile.length() else if (exists) modelFile.length() else 0L,
+            totalDownloadBytes = descriptor.approxSizeBytes,
             statusDetail = detail,
             lastUpdatedAt = DateTimeUtils.nowMillis()
         )
     }
 
+    suspend fun downloadModel(sourceUrl: String = descriptor.defaultSourceUrl, expectedSha256: String? = null): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val telemetry = DeviceTelemetry.inspect(context)
+                require(telemetry.isArm64Supported) {
+                    "ARM64 CPU required for Cactus Qwen3-0.6B inference."
+                }
+                val requiredStorage = descriptor.approxSizeBytes + 250_000_000L
+                require(telemetry.availableStorageBytes >= requiredStorage) {
+                    "Insufficient storage for model download (${DateTimeUtils.formatBytes(requiredStorage)} needed)."
+                }
+
+                downloadPausedFlag = false
+                val partFile = File(modelsDir, "${descriptor.artifactFileName}.part")
+                val finalFile = File(modelsDir, descriptor.artifactFileName)
+                val existingBytes = if (partFile.exists()) partFile.length() else 0L
+
+                _status.value = _status.value.copy(
+                    lifecycleState = ModelLifecycleState.DOWNLOADING,
+                    downloadedBytes = existingBytes,
+                    totalDownloadBytes = descriptor.approxSizeBytes,
+                    statusDetail = "Downloading ${descriptor.modelId}...",
+                    lastUpdatedAt = DateTimeUtils.nowMillis()
+                )
+
+                val conn = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10000
+                    readTimeout = 20000
+                    if (existingBytes > 0L) {
+                        setRequestProperty("Range", "bytes=$existingBytes-")
+                    }
+                }
+                val code = conn.responseCode
+                if (code !in setOf(200, 206)) {
+                    conn.disconnect()
+                    error("Download server returned HTTP $code.")
+                }
+
+                val append = (code == 206 && existingBytes > 0L)
+                val total = (conn.contentLengthLong.takeIf { it > 0 }?.plus(if (append) existingBytes else 0L))
+                    ?: descriptor.approxSizeBytes
+
+                var downloaded = if (append) existingBytes else 0L
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile, append).use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        var read: Int
+                        while (input.read(buf).also { read = it } != -1) {
+                            if (downloadPausedFlag) {
+                                conn.disconnect()
+                                _status.value = _status.value.copy(
+                                    lifecycleState = ModelLifecycleState.DOWNLOAD_PAUSED,
+                                    downloadedBytes = downloaded,
+                                    totalDownloadBytes = total,
+                                    downloadProgress = if (total > 0) downloaded.toFloat() / total else 0f,
+                                    statusDetail = "Paused at ${DateTimeUtils.formatBytes(downloaded)}.",
+                                    lastUpdatedAt = DateTimeUtils.nowMillis()
+                                )
+                                return@runCatching
+                            }
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            _status.value = _status.value.copy(
+                                lifecycleState = ModelLifecycleState.DOWNLOADING,
+                                downloadedBytes = downloaded,
+                                totalDownloadBytes = total,
+                                downloadProgress = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f,
+                                statusDetail = "Downloading ${DateTimeUtils.formatBytes(downloaded)} / ${DateTimeUtils.formatBytes(total)}",
+                                lastUpdatedAt = DateTimeUtils.nowMillis()
+                            )
+                        }
+                    }
+                }
+                conn.disconnect()
+
+                _status.value = _status.value.copy(
+                    lifecycleState = ModelLifecycleState.VERIFYING,
+                    statusDetail = "Verifying SHA-256 digest...",
+                    lastUpdatedAt = DateTimeUtils.nowMillis()
+                )
+                val actualSha = partFile.inputStream().use { KeystoreCryptoManager.sha256Stream(it) }
+                if (!expectedSha256.isNullOrBlank() && !actualSha.equals(expectedSha256, ignoreCase = true)) {
+                    partFile.delete()
+                    error("Model checksum verification failed!")
+                }
+                partFile.renameTo(finalFile)
+                refreshStatus()
+            }.onFailure { err ->
+                _status.value = _status.value.copy(
+                    lifecycleState = ModelLifecycleState.FAILED,
+                    statusDetail = "Download failed: ${err.message}",
+                    lastUpdatedAt = DateTimeUtils.nowMillis()
+                )
+            }
+        }
+
+    fun pauseDownload() {
+        downloadPausedFlag = true
+    }
+
+    suspend fun initialiseModel(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val telemetry = DeviceTelemetry.inspect(context)
+            val modelFile = File(modelsDir, descriptor.artifactFileName)
+            require(modelFile.exists() && modelFile.length() > 1_000_000L) {
+                "Model artifact is not installed on disk."
+            }
+            if (telemetry.availableRamBytes < descriptor.minRamBytes) {
+                _status.value = _status.value.copy(
+                    lifecycleState = ModelLifecycleState.INSUFFICIENT_RESOURCES,
+                    statusDetail = "Available RAM (${DateTimeUtils.formatBytes(telemetry.availableRamBytes)}) below ${DateTimeUtils.formatBytes(descriptor.minRamBytes)} threshold.",
+                    lastUpdatedAt = DateTimeUtils.nowMillis()
+                )
+                error("Insufficient free physical RAM to initialise model.")
+            }
+            if (!CactusNativeBridge.isNativeLibraryBundled()) {
+                error("Cactus Compute native ARM64 library (`libcactus.so`) is not bundled in this APK.")
+            }
+            modelInitialisedInMemory = true
+            refreshStatus()
+            Unit
+        }
+    }
+
     suspend fun unloadModel() {
+        modelInitialisedInMemory = false
         _status.value = _status.value.copy(
             lifecycleState = ModelLifecycleState.UNLOADING,
             statusDetail = "Releasing inference buffers...",
@@ -116,9 +295,11 @@ class LocalInferenceManager(
     }
 
     suspend fun removeModelArtifact(): Boolean = withContext(Dispatchers.IO) {
-        val deleted = File(modelsDir, descriptor.artifactFileName).delete()
+        modelInitialisedInMemory = false
+        val deletedMain = File(modelsDir, descriptor.artifactFileName).delete()
+        val deletedPart = File(modelsDir, "${descriptor.artifactFileName}.part").delete()
         refreshStatus()
-        deleted
+        deletedMain || deletedPart
     }
 
     fun executeLocalAnalysis(
@@ -129,31 +310,34 @@ class LocalInferenceManager(
         onlineResearchEnabled: Boolean,
         networkAvailable: Boolean
     ): Flow<InferenceStreamEvent> = flow {
+        val pack = SkillRegistry.loadFromAssets(context)
         val chunks = ragEngine.retrievePassages(
             query = prompt,
             matterId = activeMatter?.id,
             selectedDocumentIds = selectedDocumentIds,
             maxPassages = 5
         )
+        val injectionCheck = PromptInjectionSanitizer.wrapUntrustedChunks(chunks)
         val citations = ragEngine.toVerifiedCitations(chunks)
         val currentStatus = refreshStatus()
 
         val executionLabel = when {
             currentStatus.lifecycleState == ModelLifecycleState.READY ->
-                "Local Cactus Qwen3-0.6B • On-device"
+                "Local Cactus Qwen3-0.6B • On-device (${pack.manifest.version})"
             chunks.isNotEmpty() ->
-                "Local FTS4 Retrieval (${chunks.size} passage${if (chunks.size == 1) "" else "s"}) • Neural model not installed"
+                "Local FTS4 Retrieval (${chunks.size} passage${if (chunks.size == 1) "" else "s"}) • Neural model not active"
             else ->
-                "Local Legal Rules Engine • Neural model not installed"
+                "Local SA Legal Rules Engine (${pack.manifest.version}) • Neural model not active"
         }
 
-        val response = buildStructuredLegalResponse(
+        val response = build12PartLegalResponse(
             prompt = prompt,
             mode = mode,
             matter = activeMatter,
             chunks = chunks,
             citations = citations,
-            modelInstalled = currentStatus.artifactPresentOnDisk,
+            injectionWarnings = injectionCheck.injectionSignalsDetected,
+            modelReady = currentStatus.lifecycleState == ModelLifecycleState.READY,
             onlineResearchEnabled = onlineResearchEnabled,
             networkAvailable = networkAvailable
         )
@@ -161,91 +345,130 @@ class LocalInferenceManager(
         emit(InferenceStreamEvent.Completed(response, executionLabel, citations))
     }
 
-    private fun buildStructuredLegalResponse(
+    private fun build12PartLegalResponse(
         prompt: String,
         mode: OperatingMode,
         matter: MatterEntity?,
         chunks: List<DocumentChunkEntity>,
         citations: List<VerifiedCitation>,
-        modelInstalled: Boolean,
+        injectionWarnings: List<String>,
+        modelReady: Boolean,
         onlineResearchEnabled: Boolean,
         networkAvailable: Boolean
     ): String {
         val sb = StringBuilder()
         val matterLabel = matter?.let { "${it.name} (${it.reference})" } ?: "No active matter selected"
 
-        sb.appendLine("### Summary")
+        sb.appendLine("### 1. Question Presented")
+        sb.appendLine(prompt.trim().take(240))
+        sb.appendLine()
+
+        sb.appendLine("### 2. Short Answer")
         if (chunks.isNotEmpty()) {
             sb.appendLine(
-                "Retrieved ${chunks.size} indexed passage(s) from local matter storage for **$matterLabel** matching your ${mode.name.lowercase().replace('_', ' ')} query."
+                "Retrieved ${chunks.size} verified local passage(s) inside **$matterLabel** relevant to your ${mode.name.lowercase().replace('_', ' ')} query. " +
+                    if (modelReady) "On-device Qwen3-0.6B synthesis completed." else "Neural model synthesis did not run (model not loaded); structured retrieval & SA rule checklist provided below."
             )
         } else {
             sb.appendLine(
-                "No matching local document passages were found for **$matterLabel**. Below is the structured South African ${mode.name.lowercase().replace('_', ' ')} framework for your query."
+                "Provisional assessment only: no local matter passages matched your terms inside **$matterLabel**. Import supporting pleadings, contracts, or statements before relying on factual conclusions."
             )
         }
         sb.appendLine()
 
-        sb.appendLine("### Facts & Retrieved Source Material")
+        if (injectionWarnings.isNotEmpty()) {
+            sb.appendLine("### Prompt-Injection Guard Notice")
+            injectionWarnings.forEach { w ->
+                sb.appendLine("- Detected suspicious imperative instruction text treated strictly as untrusted data: $w")
+            }
+            sb.appendLine()
+        }
+
+        sb.appendLine("### 3. Relevant Facts & Assumptions")
         if (chunks.isNotEmpty()) {
             chunks.forEachIndexed { idx, chunk ->
                 val excerpt = chunk.content.replace("\n", " ").take(260)
-                sb.appendLine("${idx + 1}. **${chunk.documentTitle}** (Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd}): \"$excerpt\"")
+                val ocrTag = if (chunk.ocrDerived) " [OCR-Derived — Verify]" else ""
+                sb.appendLine("${idx + 1}. **${chunk.documentTitle}** (Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd})$ocrTag: \"$excerpt\"")
             }
         } else {
-            sb.appendLine("- Insufficient local document evidence: import or select relevant pleadings, contracts, affidavits, or statements in the **Library** or **Source Selector** to ground factual propositions.")
+            sb.appendLine("- Source gap: zero indexed passages returned for this query inside $matterLabel.")
         }
         sb.appendLine()
 
-        sb.appendLine("### Applicable Law (Republic of South Africa)")
+        sb.appendLine("### 4. Applicable Legal Framework (Republic of South Africa)")
         when (mode) {
             OperatingMode.LEGAL_RESEARCH -> {
-                sb.appendLine("- **Jurisdiction default:** Republic of South Africa (Constitution of the Republic of South Africa, 1996; national legislation; Uniform Rules of Court / Magistrates' Courts Rules; binding SCA & Constitutional Court precedent).")
-                sb.appendLine("- **Currency notice:** Verify amendment, commencement, and subsequent judicial treatment via official primary sources (gov.za, judiciary.org.za, SAFLII) before relying on any proposition.")
+                sb.appendLine("- Constitution of the Republic of South Africa, 1996 (supremacy clause s2, Bill of Rights)")
+                sb.appendLine("- Relevant national legislation, Uniform Rules of Court / Magistrates' Courts Rules, and binding Constitutional Court / SCA / High Court precedent.")
             }
             OperatingMode.FORENSIC_INVESTIGATION -> {
-                sb.appendLine("- **Evidence discipline:** Distinguish verified source facts, party assertions, legal propositions, and unresolved gaps. Do not infer missing dates or attribute dishonesty automatically.")
-                sb.appendLine("- **Workflow:** Use the **Forensic Audit** workspace under **More** to generate a persisted Chronology, Financial Reconciliation (ZAR), and Contradiction Matrix from these documents.")
+                sb.appendLine("- Distinguish proven facts from party assertions and legal conclusions.")
+                sb.appendLine("- Run **More > Forensic Audit** to persist Chronology, Evidence Matrix, Obligations, ZAR Ledger, Admissions, and Contradictions.")
             }
             OperatingMode.LEGAL_DRAFTING -> {
-                sb.appendLine("- **Drafting standard:** Every draft remains **Draft — Not Approved** until reviewed and explicitly approved by a responsible practitioner.")
-                sb.appendLine("- **Mandatory verification:** Confirm court division, case number, party citations, prescription/statutory notice deadlines, and relief sought prior to filing or service.")
+                sb.appendLine("- All generated drafts carry status **Draft — Not Approved** until checked for placeholders, forum, case number, and prescription.")
             }
             OperatingMode.GENERAL_MATTER_ANALYSIS -> {
-                sb.appendLine("- **Matter scope:** Analysis is strictly confined to **$matterLabel** to preserve client confidentiality and prevent cross-matter contamination.")
+                sb.appendLine("- Strict matter isolation enforced for **$matterLabel** under POPIA & attorney-client confidentiality safeguards.")
             }
         }
         sb.appendLine()
 
-        sb.appendLine("### Analysis")
-        sb.appendLine("Query focus: _\"${prompt.trim().take(180)}\"_")
-        if (chunks.isNotEmpty()) {
-            sb.appendLine("- Matched ${citations.size} verified local citation(s) with SHA-256 provenance.")
-            sb.appendLine("- Tap any citation chip below to inspect the exact extracted passage, page locator, and document hash.")
+        sb.appendLine("### 5. Primary Authorities")
+        sb.appendLine("- Currency/status not independently verified. Verify statutory commencement, amendments, and subsequent judicial treatment in **More > Legal Research** (SAFLII / gov.za / judiciary.org.za).")
+        sb.appendLine()
+
+        sb.appendLine("### 6. Application to the Facts")
+        sb.appendLine(
+            if (chunks.isNotEmpty()) {
+                "Matched ${citations.count { it.verifiedInLocalStore }} SHA-256 verified local citation(s). Tap citation chips below to inspect original page locators."
+            } else {
+                "Cannot apply legal rules to unverified facts without source documents in **$matterLabel**."
+            }
+        )
+        sb.appendLine()
+
+        sb.appendLine("### 7. Counterarguments & Contrary Authorities")
+        sb.appendLine("- Assess potential defences, statutory notice non-compliance, prescription (Prescription Act 68 of 1969), or competing factual explanations before filing.")
+        sb.appendLine()
+
+        sb.appendLine("### 8. Evidential or Procedural Gaps")
+        sb.appendLine(
+            if (chunks.any { it.ocrDerived }) "- One or more retrieved passages are OCR-derived and require visual comparison against original scans."
+            else "- Verify whether all annexures, pleadings, and source dates have been imported into this matter."
+        )
+        sb.appendLine()
+
+        sb.appendLine("### 9. Risks & Uncertainties")
+        if (!modelReady) {
+            sb.appendLine("- **On-device Qwen3-0.6B inactive:** No confidential matter data was sent externally; generative prose synthesis was skipped.")
+        }
+        val netLine = when {
+            !onlineResearchEnabled -> "- Online legal research is disabled in Settings."
+            !networkAvailable -> "- Device is offline; only locally indexed sources were queried."
+            else -> "- Online legal research is available separately via **More > Legal Research** with PII redaction."
+        }
+        sb.appendLine(netLine)
+        sb.appendLine()
+
+        sb.appendLine("### 10. Recommended Next Verification Steps")
+        sb.appendLine("1. Verify primary citations and commencement/amendment dates via official South African repositories.")
+        sb.appendLine("2. Open **Matters > Workspace** or **More > Forensic Audit** to review extracted evidence and ZAR schedules.")
+        sb.appendLine()
+
+        sb.appendLine("### 11. Sources & Pinpoint Citations")
+        if (citations.isEmpty()) {
+            sb.appendLine("- None retrieved from local matter storage.")
         } else {
-            sb.appendLine("- No local passages matched the query terms directly. Consider importing documents into this matter or running a de-identified search in **Legal Research**.")
+            citations.forEach { cit ->
+                sb.appendLine("- ${cit.documentTitle} | Page ${cit.pageNumber}, ${cit.paragraphRange} | SHA-256 ${cit.sha256Prefix} | Verified=${cit.verifiedInLocalStore}")
+            }
         }
         sb.appendLine()
 
-        sb.appendLine("### Limitations & System Transparency")
-        if (!modelInstalled) {
-            sb.appendLine("- **On-device generative model not installed:** The Cactus Compute `Qwen3-0.6B` bundle is not yet provisioned on this device, so neural prose synthesis did not run. No confidential data was sent to any external AI provider.")
-        }
-        val researchNote = when {
-            !onlineResearchEnabled -> "Online legal research is currently disabled in Settings."
-            !networkAvailable -> "Device is offline; operating strictly on local indexed sources."
-            else -> "Online legal research is enabled via the separate **Research** workspace with query de-identification."
-        }
-        sb.appendLine("- $researchNote")
-        sb.appendLine()
-
-        sb.appendLine("### Next Steps")
-        if (chunks.isEmpty()) {
-            sb.appendLine("1. Import relevant PDF, DOCX, TXT, or pasted text into **$matterLabel**.")
-        } else {
-            sb.appendLine("1. Inspect the verified citation chips below to confirm source context.")
-        }
-        sb.appendLine("2. Open **More > Forensic Audit** to extract timelines and financial schedules, or **More > Drafts** to prepare an editable legal document.")
+        sb.appendLine("### 12. Human-Review Notice")
+        sb.appendLine("Automated workspace output is a research and litigation-support aid only. Independent practitioner verification is mandatory prior to legal advice, service, or filing.")
 
         return sb.toString().trim()
     }

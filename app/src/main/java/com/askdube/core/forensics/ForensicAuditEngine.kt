@@ -2,6 +2,7 @@ package com.askdube.core.forensics
 
 import com.askdube.core.common.DateTimeUtils
 import com.askdube.core.common.IdGenerator
+import com.askdube.core.database.AdmissionsDenialsEntity
 import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.ChronologyEventEntity
 import com.askdube.core.database.ContradictionEntity
@@ -12,11 +13,13 @@ import com.askdube.core.database.DraftingAndResearchDao
 import com.askdube.core.database.EvidenceItemEntity
 import com.askdube.core.database.FinancialEntryEntity
 import com.askdube.core.database.ForensicDao
-import com.askdube.core.database.MatterPartyEntity
+import com.askdube.core.database.LegalAuthorityEntity
 import com.askdube.core.database.MatterDao
+import com.askdube.core.database.MatterPartyEntity
 import com.askdube.core.database.ObligationEntity
 import com.askdube.core.database.ReviewDecisionStatus
 import com.askdube.core.database.WorkflowRunEntity
+import com.askdube.core.database.WorkflowStepEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
@@ -33,6 +36,9 @@ data class ForensicAuditSummary(
     val obligationsAdded: Int,
     val financialEntriesAdded: Int,
     val contradictionsFlagged: Int,
+    val admissionsAdded: Int,
+    val authoritiesAdded: Int,
+    val workflowStepsRecorded: Int,
     val warnings: List<String>
 )
 
@@ -54,6 +60,37 @@ class ForensicAuditEngine(
         val runId = IdGenerator.newId()
         val now = DateTimeUtils.nowMillis()
         val warnings = mutableListOf<String>()
+        val totalStages = 9
+        var stepCount = 0
+
+        suspend fun recordStep(index: Int, name: String, status: String, detail: String) {
+            stepCount++
+            auditDao.upsertWorkflowStep(
+                WorkflowStepEntity(
+                    id = IdGenerator.newId(),
+                    workflowRunId = runId,
+                    stepIndex = index,
+                    stepName = name,
+                    status = status,
+                    detailNote = detail,
+                    completedAt = DateTimeUtils.nowMillis()
+                )
+            )
+            auditDao.upsertWorkflowRun(
+                WorkflowRunEntity(
+                    id = runId,
+                    matterId = matterId,
+                    workflowName = auditName.ifBlank { "Forensic Matter Audit" },
+                    skillId = "forensics.document_audit",
+                    status = "Running",
+                    currentStage = name,
+                    completedStagesCount = index,
+                    totalStagesCount = totalStages,
+                    startedAt = now,
+                    updatedAt = DateTimeUtils.nowMillis()
+                )
+            )
+        }
 
         auditDao.upsertWorkflowRun(
             WorkflowRunEntity(
@@ -64,18 +101,17 @@ class ForensicAuditEngine(
                 status = "Running",
                 currentStage = "Source Inventory",
                 completedStagesCount = 0,
-                totalStagesCount = 5,
+                totalStagesCount = totalStages,
                 startedAt = now,
                 updatedAt = now
             )
         )
 
+        // Stage 1: Source Inventory
         val allMatterDocs = mutableListOf<DocumentEntity>()
-        val targetDocIds = selectedDocumentIds.toList()
-        for (docId in targetDocIds) {
+        for (docId in selectedDocumentIds.toList()) {
             documentDao.getDocumentById(docId)?.let { allMatterDocs.add(it) }
         }
-
         val allChunks = mutableListOf<DocumentChunkEntity>()
         for (doc in allMatterDocs) {
             if (!doc.extractionWarning.isNullOrBlank()) {
@@ -83,21 +119,30 @@ class ForensicAuditEngine(
             }
             allChunks.addAll(documentDao.getChunksForDocument(doc.id))
         }
+        recordStep(
+            1,
+            "Source Inventory",
+            if (allMatterDocs.isEmpty()) "Completed with warnings" else "Completed",
+            "Loaded ${allMatterDocs.size} document(s) and ${allChunks.size} indexed chunk(s)."
+        )
 
         var chronoCount = 0
         var evidenceCount = 0
         var obligationCount = 0
         var financialCount = 0
         var contradictionCount = 0
+        var admissionsCount = 0
+        var authoritiesCount = 0
 
-        // 1. Evidence & Party Extraction from real chunks
-        for (chunk in allChunks) {
-            val sentences = chunk.content.split(Regex("(?<=[.!?])\\s+|\\n"))
+        val sentenceCache = allChunks.map { chunk ->
+            chunk to chunk.content.split(Regex("(?<=[.!?])\\s+|\\n"))
                 .map { it.trim() }
                 .filter { it.length > 16 }
+        }
 
-            // Chronology extraction
-            if (includeChronology) {
+        // Stage 2: Chronology Extraction
+        if (includeChronology) {
+            for ((chunk, sentences) in sentenceCache) {
                 for (sentence in sentences) {
                     val parsedDate = extractDateSignal(sentence)
                     if (parsedDate != null) {
@@ -119,14 +164,20 @@ class ForensicAuditEngine(
                             )
                         )
                         chronoCount++
-                        if (chronoCount >= 25) break
+                        if (chronoCount >= 35) break
                     }
                 }
+                if (chronoCount >= 35) break
             }
+            recordStep(2, "Chronology Extraction", "Completed", "Extracted $chronoCount dated event(s).")
+        } else {
+            recordStep(2, "Chronology Extraction", "Skipped", "Disabled in audit scope.")
+        }
 
-            // Financial extraction (ZAR / R amounts)
-            if (includeFinancials) {
-                val zarRegex = Regex("(?:ZAR|R)\\s?([0-9]{1,3}(?:[ ,]?[0-9]{3})*(?:\\.[0-9]{2})?|[0-9]+(?:\\.[0-9]{2})?)")
+        // Stage 3: Financial Reconciliation (ZAR)
+        if (includeFinancials) {
+            val zarRegex = Regex("(?:ZAR|R)\\s?([0-9]{1,3}(?:[ ,]?[0-9]{3})*(?:\\.[0-9]{2})?|[0-9]+(?:\\.[0-9]{2})?)")
+            for ((chunk, sentences) in sentenceCache) {
                 for (sentence in sentences) {
                     val match = zarRegex.find(sentence)
                     if (match != null) {
@@ -138,7 +189,8 @@ class ForensicAuditEngine(
                             val isCredit = sentence.contains("paid", true) ||
                                 sentence.contains("credit", true) ||
                                 sentence.contains("deposit", true) ||
-                                sentence.contains("received", true)
+                                sentence.contains("received", true) ||
+                                sentence.contains("refund", true)
                             forensicDao.upsertFinancial(
                                 FinancialEntryEntity(
                                     id = IdGenerator.newId(),
@@ -159,12 +211,18 @@ class ForensicAuditEngine(
                     }
                 }
             }
+            recordStep(3, "Financial Reconciliation (ZAR)", "Completed", "Extracted $financialCount ZAR entry(ies).")
+        } else {
+            recordStep(3, "Financial Reconciliation (ZAR)", "Skipped", "Disabled in audit scope.")
+        }
 
-            // Obligations & Deadlines extraction
-            if (includeObligations) {
+        // Stage 4: Obligations & Deadlines
+        if (includeObligations) {
+            for ((chunk, sentences) in sentenceCache) {
                 val obligationSentences = sentences.filter { s ->
                     s.contains("shall ", true) || s.contains("must ", true) ||
-                        s.contains("undertakes to", true) || s.contains("within ", true)
+                        s.contains("undertakes to", true) || s.contains("within ", true) ||
+                        s.contains("ordered to", true)
                 }.take(3)
                 for (s in obligationSentences) {
                     forensicDao.upsertObligation(
@@ -183,9 +241,14 @@ class ForensicAuditEngine(
                     obligationCount++
                 }
             }
+            recordStep(4, "Obligations & Deadlines", "Completed", "Extracted $obligationCount obligation(s).")
+        } else {
+            recordStep(4, "Obligations & Deadlines", "Skipped", "Disabled in audit scope.")
+        }
 
-            // Evidence register item per substantive chunk
-            if (evidenceCount < 15 && sentences.isNotEmpty()) {
+        // Stage 5: Evidence Verification & Register
+        for ((chunk, sentences) in sentenceCache) {
+            if (evidenceCount < 20 && sentences.isNotEmpty()) {
                 forensicDao.upsertEvidence(
                     EvidenceItemEntity(
                         id = IdGenerator.newId(),
@@ -206,8 +269,50 @@ class ForensicAuditEngine(
                 evidenceCount++
             }
         }
+        recordStep(5, "Evidence Register", "Completed", "Indexed $evidenceCount evidence item(s) with SHA-256 provenance.")
 
-        // Cross-document contradiction check (e.g. differing ZAR amounts or conflicting dates across docs)
+        // Stage 6: Admissions, Denials & Settlement Privilege
+        val admissionPattern = Regex("\\b(admit(?:s|ted)?|acknowledg(?:e|es|ed)|confirm(?:s|ed)|conced(?:e|es|ed)|accept(?:s|ed) liability)\\b", RegexOption.IGNORE_CASE)
+        val denialPattern = Regex("\\b(den(?:y|ies|ied)|disput(?:e|es|ed)|pleads not guilty|puts .* to the proof|rejects?)\\b", RegexOption.IGNORE_CASE)
+        val privilegePattern = Regex("\\b(without prejudice|settlement offer|in confidence|privileged communication|legal professional privilege)\\b", RegexOption.IGNORE_CASE)
+
+        for ((chunk, sentences) in sentenceCache) {
+            for (sentence in sentences) {
+                val isWithoutPrejudice = privilegePattern.containsMatchIn(sentence) ||
+                    chunk.content.contains("WITHOUT PREJUDICE", ignoreCase = true)
+                val classification = when {
+                    denialPattern.containsMatchIn(sentence) -> "Denial"
+                    admissionPattern.containsMatchIn(sentence) -> "Admission"
+                    isWithoutPrejudice -> "Settlement / Privileged Statement"
+                    else -> null
+                }
+                if (classification != null && admissionsCount < 25) {
+                    forensicDao.upsertAdmissionDenial(
+                        AdmissionsDenialsEntity(
+                            id = IdGenerator.newId(),
+                            matterId = matterId,
+                            classification = classification,
+                            partyName = detectPartyHint(sentence).ifBlank { "Verify declarant" },
+                            statementText = sentence.take(300),
+                            sourceDocumentTitle = chunk.documentTitle,
+                            sourceLocator = "Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd}",
+                            withoutPrejudiceFlag = isWithoutPrejudice,
+                            reviewStatus = ReviewDecisionStatus.UNREVIEWED.name,
+                            createdAt = now
+                        )
+                    )
+                    admissionsCount++
+                }
+            }
+        }
+        recordStep(
+            6,
+            "Admissions, Denials & Communications",
+            "Completed",
+            "Flagged $admissionsCount admission/denial/privilege item(s)."
+        )
+
+        // Stage 7: Cross-Document Contradictions & Gaps (Monetary + Date Variance)
         if (includeContradictions && allChunks.size >= 2) {
             val docSummaries = allChunks.groupBy { it.documentTitle }
             val zarRegex = Regex("(?:ZAR|R)\\s?([0-9][0-9 ,]*(?:\\.[0-9]{2})?)")
@@ -220,11 +325,12 @@ class ForensicAuditEngine(
                 val first = entries[0]
                 val second = entries[1]
                 if (first.value.intersect(second.value.toSet()).isEmpty()) {
+                    contradictionCount++
                     forensicDao.upsertContradiction(
                         ContradictionEntity(
                             id = IdGenerator.newId(),
                             matterId = matterId,
-                            issueCode = "CON-001",
+                            issueCode = "CON-${contradictionCount.toString().padStart(3, '0')}",
                             propositionA = "References amount(s): ${first.value.take(3).joinToString(", ")}",
                             sourceA = first.key,
                             propositionB = "References amount(s): ${second.value.take(3).joinToString(", ")}",
@@ -235,18 +341,51 @@ class ForensicAuditEngine(
                             createdAt = now
                         )
                     )
-                    contradictionCount++
                 }
             }
+
+            val docDates = docSummaries.mapValues { (_, list) ->
+                list.flatMap { ch ->
+                    Regex("\\b(20\\d{2}|19\\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])\\b")
+                        .findAll(ch.content).map { it.value }.toList()
+                }.distinct()
+            }.filterValues { it.isNotEmpty() }
+
+            if (docDates.size >= 2) {
+                val dateEntries = docDates.entries.toList()
+                val firstD = dateEntries[0]
+                val secondD = dateEntries[1]
+                if (firstD.value.intersect(secondD.value.toSet()).isEmpty()) {
+                    contradictionCount++
+                    forensicDao.upsertContradiction(
+                        ContradictionEntity(
+                            id = IdGenerator.newId(),
+                            matterId = matterId,
+                            issueCode = "CON-${contradictionCount.toString().padStart(3, '0')}",
+                            propositionA = "Cites date(s): ${firstD.value.take(3).joinToString(", ")}",
+                            sourceA = firstD.key,
+                            propositionB = "Cites date(s): ${secondD.value.take(3).joinToString(", ")}",
+                            sourceB = secondD.key,
+                            natureOfInconsistency = "Event or contract dates diverge across matter records.",
+                            alternativeExplanation = "Dates may denote signature vs commencement, breach vs demand, or sequential steps.",
+                            reviewStatus = ReviewDecisionStatus.UNREVIEWED.name,
+                            createdAt = now
+                        )
+                    )
+                }
+            }
+            recordStep(7, "Contradiction & Gap Analysis", "Completed", "Flagged $contradictionCount contradiction candidate(s).")
+        } else {
+            recordStep(7, "Contradiction & Gap Analysis", "Skipped", "Requires 2+ chunks and contradiction toggle enabled.")
         }
 
-        // Party hints
+        // Stage 8: Party Hints & South African Authority Extraction
         val detectedParties = allChunks.flatMap { ch ->
             Regex("\\b(Applicant|Respondent|Plaintiff|Defendant|Accused|Appellant|The State)\\b", RegexOption.IGNORE_CASE)
                 .findAll(ch.content)
                 .map { it.value.replaceFirstChar { c -> c.uppercase() } to ch.documentTitle }
                 .toList()
-        }.distinctBy { it.first }.take(6)
+        }.distinctBy { it.first }.take(8)
 
         detectedParties.forEach { (role, docTitle) ->
             matterDao.upsertParty(
@@ -262,8 +401,63 @@ class ForensicAuditEngine(
             )
         }
 
+        val actRegex = Regex("\\b([A-Z][A-Za-z'\\- ]{3,45}Act\\s+\\d{1,3}\\s+of\\s+(?:19|20)\\d{2})\\b")
+        val caseRegex = Regex("\\b([A-Z][A-Za-z0-9\\s&.'\\-]{2,45}\\s+v\\s+[A-Z][A-Za-z0-9\\s&.'\\-]{2,45}\\s+\\[(?:19|20)\\d{2}\\]\\s+ZA[A-Z]{2,5}\\s+\\d+)\\b")
+        val seenAuthorities = mutableSetOf<String>()
+        for (chunk in allChunks) {
+            actRegex.findAll(chunk.content).forEach { match ->
+                val raw = match.groupValues[1].trim()
+                if (seenAuthorities.add(raw.lowercase()) && authoritiesCount < 20) {
+                    forensicDao.upsertLegalAuthority(
+                        LegalAuthorityEntity(
+                            id = IdGenerator.newId(),
+                            matterId = matterId,
+                            citationTitle = raw,
+                            authorityType = "Legislation",
+                            jurisdiction = "Republic of South Africa",
+                            neutralCitationOrActNo = raw,
+                            courtOrIssuer = "Parliament of South Africa",
+                            pinpointSectionOrPara = "Referenced in ${chunk.documentTitle} (p.${chunk.pageNumber})",
+                            bindingStatus = "Statute Citation Extracted (Unverified)",
+                            currencyStatus = "Currency/status not independently verified.",
+                            checkedAt = now
+                        )
+                    )
+                    authoritiesCount++
+                }
+            }
+            caseRegex.findAll(chunk.content).forEach { match ->
+                val raw = match.groupValues[1].trim()
+                if (seenAuthorities.add(raw.lowercase()) && authoritiesCount < 20) {
+                    forensicDao.upsertLegalAuthority(
+                        LegalAuthorityEntity(
+                            id = IdGenerator.newId(),
+                            matterId = matterId,
+                            citationTitle = raw,
+                            authorityType = "Judgment",
+                            jurisdiction = "Republic of South Africa",
+                            neutralCitationOrActNo = raw,
+                            pinpointSectionOrPara = "Referenced in ${chunk.documentTitle} (p.${chunk.pageNumber})",
+                            bindingStatus = "Case Citation Extracted (Unverified)",
+                            currencyStatus = "Currency/status not independently verified.",
+                            checkedAt = now
+                        )
+                    )
+                    authoritiesCount++
+                }
+            }
+        }
+        recordStep(
+            8,
+            "Parties & Legal Authorities",
+            "Completed",
+            "Mapped ${detectedParties.size} party role(s) and $authoritiesCount authority reference(s)."
+        )
+
+        // Stage 9: QA & Completion
         val completedAt = DateTimeUtils.nowMillis()
-        val summaryText = "Scanned ${allMatterDocs.size} doc(s), ${allChunks.size} chunk(s). Added $chronoCount chronology event(s), $evidenceCount evidence item(s), $obligationCount obligation(s), $financialCount financial entry(ies), $contradictionCount contradiction candidate(s)."
+        val summaryText = "Scanned ${allMatterDocs.size} doc(s), ${allChunks.size} chunk(s). Added $chronoCount chronology event(s), $evidenceCount evidence item(s), $obligationCount obligation(s), $financialCount financial entry(ies), $admissionsCount admission/denial item(s), $authoritiesCount authority ref(s), $contradictionCount contradiction candidate(s)."
+        recordStep(9, "QA & Practitioner Review", "Completed", summaryText)
         auditDao.upsertWorkflowRun(
             WorkflowRunEntity(
                 id = runId,
@@ -272,8 +466,8 @@ class ForensicAuditEngine(
                 skillId = "forensics.document_audit",
                 status = if (warnings.isEmpty()) "Completed" else "Completed with warnings",
                 currentStage = "QA & Practitioner Review",
-                completedStagesCount = 5,
-                totalStagesCount = 5,
+                completedStagesCount = totalStages,
+                totalStagesCount = totalStages,
                 summaryOutput = summaryText,
                 startedAt = now,
                 updatedAt = completedAt
@@ -297,6 +491,9 @@ class ForensicAuditEngine(
             obligationsAdded = obligationCount,
             financialEntriesAdded = financialCount,
             contradictionsFlagged = contradictionCount,
+            admissionsAdded = admissionsCount,
+            authoritiesAdded = authoritiesCount,
+            workflowStepsRecorded = stepCount,
             warnings = warnings
         )
     }
@@ -328,7 +525,7 @@ class ForensicAuditEngine(
     }
 
     private fun detectPartyHint(sentence: String): String {
-        val roles = listOf("Applicant", "Respondent", "Plaintiff", "Defendant", "Accused", "State", "Claimant")
+        val roles = listOf("Applicant", "Respondent", "Plaintiff", "Defendant", "Accused", "Appellant", "State", "Claimant")
         return roles.firstOrNull { sentence.contains(it, ignoreCase = true) } ?: ""
     }
 }

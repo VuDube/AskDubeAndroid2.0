@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,22 +17,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,22 +47,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.askdube.BuildConfig
 import com.askdube.core.ai.InferenceStatusSnapshot
+import com.askdube.core.ai.ModelLifecycleState
 import com.askdube.core.common.DateTimeUtils
 import com.askdube.core.common.DeviceTelemetrySnapshot
 import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.CloudProviderEntity
 import com.askdube.core.database.DocumentEntity
 import com.askdube.core.database.DraftEntity
+import com.askdube.core.database.ExportArtifactEntity
 import com.askdube.core.database.MatterEntity
+import com.askdube.core.database.PasskeyCredentialRefEntity
+import com.askdube.core.database.SyncConflictEntity
+import com.askdube.core.database.SyncJobEntity
 import com.askdube.core.database.WorkflowRunEntity
+import com.askdube.core.database.WorkflowStepEntity
 import com.askdube.core.datastore.ThemeMode
 import com.askdube.core.datastore.UserPreferences
+import com.askdube.core.drafting.ExportFormat
 import com.askdube.core.prompts.SkillRegistry
 import com.askdube.core.security.BiometricCapability
 import com.askdube.core.security.KeystoreStatus
+import com.askdube.core.security.PasskeyBackendState
+import com.askdube.core.security.PasskeyCredentialManager
 import com.askdube.ui.components.AskDubeTopBar
 import com.askdube.ui.components.BadgeTone
 import com.askdube.ui.components.ConfirmationDialog
@@ -62,14 +81,26 @@ import com.askdube.ui.components.SecondaryOutlinedButton
 import com.askdube.ui.components.SectionHeader
 import com.askdube.ui.components.StatusBadge
 import com.askdube.ui.theme.PrimaryNavy
+import kotlin.math.roundToInt
 
 @Composable
 fun WorkflowsScreen(
     workflowRuns: List<WorkflowRunEntity>,
+    selectedWorkflowSteps: List<WorkflowStepEntity>,
+    onSelectWorkflowRun: (String?) -> Unit,
     onBack: () -> Unit
 ) {
+    var expandedRunId by remember { mutableStateOf<String?>(null) }
+    var expandedSkillId by remember { mutableStateOf<String?>(null) }
+
     Scaffold(
-        topBar = { AskDubeTopBar(title = "Workflows & Skills", subtitle = "Pack ${SkillRegistry.promptPackVersion}", onBack = onBack) }
+        topBar = {
+            AskDubeTopBar(
+                title = "Workflows & Skills",
+                subtitle = "Pack ${SkillRegistry.currentPackVersion()} • SHA ${SkillRegistry.currentPackHash().take(10)}",
+                onBack = onBack
+            )
+        }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -78,31 +109,68 @@ fun WorkflowsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item { SectionHeader("Recent Workflow Executions (${workflowRuns.size})") }
+            item { SectionHeader("Persisted Workflow Runs (${workflowRuns.size})") }
             if (workflowRuns.isEmpty()) {
                 item {
-                    Text("No workflow runs recorded yet. Start a Forensic Audit to see stage execution logs.", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "No workflow runs recorded yet. Start a 9-Stage Forensic Audit to inspect persisted step telemetry.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             } else {
                 items(workflowRuns, key = { it.id }) { run ->
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val isExpanded = expandedRunId == run.id
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = if (isExpanded) null else run.id
+                                expandedRunId = next
+                                onSelectWorkflowRun(next)
+                            },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, if (isExpanded) PrimaryNavy else MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(run.workflowName, fontWeight = FontWeight.SemiBold)
                                 StatusBadge(run.status, BadgeTone.INFO)
                             }
-                            Text("Skill: ${run.skillId} • Stage: ${run.currentStage} (${run.completedStagesCount}/${run.totalStagesCount})", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Skill: ${run.skillId} • Stage: ${run.currentStage} (${run.completedStagesCount}/${run.totalStagesCount})",
+                                style = MaterialTheme.typography.bodySmall
+                            )
                             if (run.summaryOutput.isNotBlank()) {
                                 Text(run.summaryOutput, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (isExpanded) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("Persisted Stage Ledger:", style = MaterialTheme.typography.labelLarge)
+                                if (selectedWorkflowSteps.isEmpty()) {
+                                    Text("Loading step records...", style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    selectedWorkflowSteps.forEach { step ->
+                                        Text(
+                                            "${step.stepIndex}. ${step.stepName} [${step.status}] — ${step.detailNote}",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text("Tap to inspect stage ledger", style = MaterialTheme.typography.labelSmall, color = PrimaryNavy)
                             }
                         }
                     }
                 }
             }
 
-            item { SectionHeader("Versioned Skill Registry (Read-Only)") }
+            item { SectionHeader("Versioned Skill Registry (${SkillRegistry.skills.size} Skills)") }
             items(SkillRegistry.skills, key = { it.skillId }) { skill ->
+                val isExpanded = expandedSkillId == skill.skillId
                 Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expandedSkillId = if (isExpanded) null else skill.skillId },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
@@ -113,6 +181,19 @@ fun WorkflowsScreen(
                         }
                         Text(skill.purpose, style = MaterialTheme.typography.bodySmall)
                         Text("Status: ${skill.status}", style = MaterialTheme.typography.labelMedium, color = PrimaryNavy)
+                        if (isExpanded) {
+                            Text("Inputs: ${skill.requiredInputs}", style = MaterialTheme.typography.bodySmall)
+                            Text("Output: ${skill.expectedOutput}", style = MaterialTheme.typography.bodySmall)
+                            if (skill.schemaId.isNotBlank()) {
+                                Text("Schema: ${skill.schemaId}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (skill.safetyRequirements.isNotBlank()) {
+                                Text("Safety: ${skill.safetyRequirements}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (skill.failureBehavior.isNotBlank()) {
+                                Text("Failure mode: ${skill.failureBehavior}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             }
@@ -127,9 +208,13 @@ fun ReportsScreen(
     documents: List<DocumentEntity>,
     drafts: List<DraftEntity>,
     auditEvents: List<AuditEventEntity>,
+    exportArtifacts: List<ExportArtifactEntity>,
     onBack: () -> Unit,
-    onExportReport: (Uri, String, String) -> Unit
+    onExportFormatted: (Uri, String, String, ExportFormat) -> Unit
 ) {
+    var selectedFormat by remember { mutableStateOf(ExportFormat.PDF) }
+
+    val reportTitle = activeMatter?.let { "AskDube_${it.reference}_Report" } ?: "AskDube_Workspace_Report"
     val reportMarkdown = remember(activeMatter, matters, documents, drafts, auditEvents) {
         buildString {
             appendLine("# ASKDUBE WORKSPACE & MATTER REPORT")
@@ -163,13 +248,13 @@ fun ReportsScreen(
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/markdown")
+        contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
-        if (uri != null) onExportReport(uri, reportMarkdown, "AskDube_Report.md")
+        if (uri != null) onExportFormatted(uri, reportTitle, reportMarkdown, selectedFormat)
     }
 
     Scaffold(
-        topBar = { AskDubeTopBar(title = "Reports & Exports", onBack = onBack) }
+        topBar = { AskDubeTopBar(title = "Reports & Exports", subtitle = "${exportArtifacts.size} exported artifacts", onBack = onBack) }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -179,10 +264,25 @@ fun ReportsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
+                SectionHeader("Select Export Format")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ExportFormat.entries.forEach { fmt ->
+                        FilterChip(
+                            selected = selectedFormat == fmt,
+                            onClick = { selectedFormat = fmt },
+                            label = { Text(fmt.extension.uppercase()) }
+                        )
+                    }
+                }
+            }
+            item {
                 PrimaryNavyButton(
-                    text = "Export Matter & Audit Report (.md)",
+                    text = "Export Matter & Audit Report (.${selectedFormat.extension})",
                     icon = Icons.Default.Download,
-                    onClick = { exportLauncher.launch("AskDube_Matter_Report.md") },
+                    onClick = { exportLauncher.launch("${reportTitle}.${selectedFormat.extension}") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("export_report_button")
@@ -193,6 +293,21 @@ fun ReportsScreen(
                     Text(reportMarkdown, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(14.dp))
                 }
             }
+            if (exportArtifacts.isNotEmpty()) {
+                item { SectionHeader("Verified Export History (${exportArtifacts.size})") }
+                items(exportArtifacts, key = { it.id }) { art ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${art.title} (${art.format})", fontWeight = FontWeight.SemiBold)
+                            Text("SHA-256: ${art.sha256Hash.take(24)}...", style = MaterialTheme.typography.bodySmall)
+                            Text("${art.destinationLabel} • ${DateTimeUtils.formatDateTime(art.createdAt)}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -201,15 +316,21 @@ fun ReportsScreen(
 @Composable
 fun CloudConnectionsScreen(
     providers: List<CloudProviderEntity>,
+    syncJobs: List<SyncJobEntity>,
+    unresolvedConflicts: List<SyncConflictEntity>,
     onBack: () -> Unit,
-    onConfigureS3: (CloudProviderEntity, String, String, String, String) -> Unit,
+    onConfigureS3: (CloudProviderEntity, String, String, String, String, String) -> Unit,
+    onVerifyS3: (CloudProviderEntity) -> Unit,
+    onConfigureOAuth: (CloudProviderEntity, String) -> Unit,
     onDisconnect: (CloudProviderEntity) -> Unit,
-    onToggleWifiOnly: (CloudProviderEntity) -> Unit
+    onToggleWifiOnly: (CloudProviderEntity) -> Unit,
+    onResolveConflict: (SyncConflictEntity, String) -> Unit
 ) {
     var s3EditingProvider by remember { mutableStateOf<CloudProviderEntity?>(null) }
+    var oauthEditingProvider by remember { mutableStateOf<CloudProviderEntity?>(null) }
 
     Scaffold(
-        topBar = { AskDubeTopBar(title = "Cloud Storage Connections", subtitle = "Explicit Configuration Required", onBack = onBack) }
+        topBar = { AskDubeTopBar(title = "Cloud Storage & Sync", subtitle = "Zero-Knowledge Keystore Envelope", onBack = onBack) }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -221,13 +342,37 @@ fun CloudConnectionsScreen(
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Text(
-                        text = "Confidential files are encrypted locally with Android Keystore AES-256-GCM before upload. OAuth drives require registered developer client IDs; S3-compatible buckets can be configured below.",
+                        text = "Confidential files are encrypted locally with Android Keystore AES-256-GCM before upload. OAuth drives require registered public PKCE Client IDs; S3/R2/B2 buckets use AWS SigV4 with encrypted local credentials.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(12.dp)
                     )
                 }
             }
+
+            if (unresolvedConflicts.isNotEmpty()) {
+                item { SectionHeader("Unresolved Sync Conflicts (${unresolvedConflicts.size})") }
+                items(unresolvedConflicts, key = { it.id }) { conflict ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Conflict: ${conflict.fileName}", fontWeight = FontWeight.SemiBold)
+                            Text("Local v${conflict.localVersion} (${conflict.localSha256.take(10)}) vs Remote (${conflict.remoteHashOrEtag.take(10)})", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { onResolveConflict(conflict, "KEEP_BOTH") }) { Text("Keep Both") }
+                                TextButton(onClick = { onResolveConflict(conflict, "KEEP_LOCAL") }) { Text("Keep Local") }
+                                TextButton(onClick = { onResolveConflict(conflict, "KEEP_REMOTE") }) { Text("Keep Remote") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { SectionHeader("Storage Providers (${providers.size})") }
             items(providers, key = { it.providerId }) { provider ->
+                val isS3 = provider.category.contains("S3")
+                val isConfigured = provider.connectionStatus != "Not configured"
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -239,8 +384,13 @@ fun CloudConnectionsScreen(
                                 Text(provider.category, style = MaterialTheme.typography.bodySmall)
                             }
                             StatusBadge(
-                                label = if (provider.connectionStatus == "Not configured") "Not Configured" else "Configured",
-                                tone = if (provider.connectionStatus == "Not configured") BadgeTone.NEUTRAL else BadgeTone.INFO
+                                label = provider.connectionStatus,
+                                tone = when {
+                                    provider.connectionStatus == "Connected" -> BadgeTone.SUCCESS
+                                    provider.connectionStatus.contains("Failed", true) -> BadgeTone.ERROR
+                                    isConfigured -> BadgeTone.INFO
+                                    else -> BadgeTone.NEUTRAL
+                                }
                             )
                         }
                         if (provider.endpointOrBucket.isNotBlank()) {
@@ -252,13 +402,36 @@ fun CloudConnectionsScreen(
                                 Text("Wi-Fi only sync", style = MaterialTheme.typography.bodySmall)
                                 Switch(checked = provider.wifiOnlySync, onCheckedChange = { onToggleWifiOnly(provider) })
                             }
-                            if (provider.category.contains("S3")) {
-                                Row {
-                                    if (provider.connectionStatus != "Not configured") {
-                                        TextButton(onClick = { onDisconnect(provider) }) { Text("Disconnect") }
+                            Row {
+                                if (isConfigured) {
+                                    TextButton(onClick = { onDisconnect(provider) }) { Text("Disconnect") }
+                                }
+                                if (isS3) {
+                                    if (isConfigured) {
+                                        TextButton(onClick = { onVerifyS3(provider) }) { Text("Verify") }
                                     }
                                     TextButton(onClick = { s3EditingProvider = provider }) { Text("Configure") }
+                                } else {
+                                    TextButton(onClick = { oauthEditingProvider = provider }) { Text("Client ID") }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (syncJobs.isNotEmpty()) {
+                item { SectionHeader("Encrypted Sync Queue (${syncJobs.size})") }
+                items(syncJobs, key = { it.id }) { job ->
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${job.providerId} • ${job.operationType}", fontWeight = FontWeight.Medium)
+                                StatusBadge(job.status, if (job.status == "SUCCEEDED") BadgeTone.SUCCESS else BadgeTone.INFO)
+                            }
+                            Text("${DateTimeUtils.formatBytes(job.bytesTransferred)} / ${DateTimeUtils.formatBytes(job.totalBytes)} • Key: ${job.opaqueObjectKey.ifBlank { "pending" }}", style = MaterialTheme.typography.bodySmall)
+                            if (!job.errorDetail.isNullOrBlank()) {
+                                Text(job.errorDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
@@ -272,16 +445,47 @@ fun CloudConnectionsScreen(
         var region by remember { mutableStateOf("af-south-1") }
         var bucket by remember { mutableStateOf("") }
         var accessKey by remember { mutableStateOf("") }
+        var secretKey by remember { mutableStateOf("") }
         ModalBottomSheet(onDismissRequest = { s3EditingProvider = null }) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text("Configure ${provider.displayName}", style = MaterialTheme.typography.titleMedium)
-                OutlinedTextField(endpoint, { endpoint = it }, label = { Text("HTTPS Endpoint") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(region, { region = it }, label = { Text("Region (e.g. af-south-1)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(endpoint, { endpoint = it }, label = { Text("HTTPS Endpoint (e.g. https://s3.af-south-1.amazonaws.com)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(region, { region = it }, label = { Text("Region (e.g. af-south-1 / auto)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(bucket, { bucket = it }, label = { Text("Bucket Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(accessKey, { accessKey = it }, label = { Text("Access Key (Stored Keystore-Encrypted)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                PrimaryNavyButton("Save Encrypted Config", {
-                    onConfigureS3(provider, endpoint, region, bucket, accessKey)
+                OutlinedTextField(accessKey, { accessKey = it }, label = { Text("Access Key ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = secretKey,
+                    onValueChange = { secretKey = it },
+                    label = { Text("Secret Access Key (Encrypted via Android Keystore)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                PrimaryNavyButton("Save Encrypted S3 Config", {
+                    onConfigureS3(provider, endpoint, region, bucket, accessKey, secretKey)
                     s3EditingProvider = null
+                }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    oauthEditingProvider?.let { provider ->
+        var clientId by remember { mutableStateOf(provider.accountLabel) }
+        ModalBottomSheet(onDismissRequest = { oauthEditingProvider = null }) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${provider.displayName} Public OAuth 2.0 PKCE Client", style = MaterialTheme.typography.titleMedium)
+                Text("No OAuth client secrets are embedded in the APK. Enter your registered public client identifier:", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(clientId, { clientId = it }, label = { Text("Public OAuth Client ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                PrimaryNavyButton("Save Client ID", {
+                    onConfigureOAuth(provider, clientId)
+                    oauthEditingProvider = null
                 }, Modifier.fillMaxWidth())
                 Spacer(Modifier.height(16.dp))
             }
@@ -294,6 +498,9 @@ fun ModelManagementScreen(
     inferenceStatus: InferenceStatusSnapshot,
     telemetry: DeviceTelemetrySnapshot,
     onBack: () -> Unit,
+    onDownloadModel: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onInitialiseModel: () -> Unit,
     onUnloadModel: () -> Unit,
     onRemoveModel: () -> Unit
 ) {
@@ -315,13 +522,35 @@ fun ModelManagementScreen(
                         Text(inferenceStatus.descriptor.modelId, style = MaterialTheme.typography.titleLarge)
                         StatusBadge(
                             label = inferenceStatus.lifecycleState.name.replace("_", " "),
-                            tone = if (inferenceStatus.artifactPresentOnDisk) BadgeTone.SUCCESS else BadgeTone.INFO
+                            tone = when (inferenceStatus.lifecycleState) {
+                                ModelLifecycleState.READY -> BadgeTone.SUCCESS
+                                ModelLifecycleState.FAILED,
+                                ModelLifecycleState.INSUFFICIENT_RESOURCES -> BadgeTone.ERROR
+                                else -> BadgeTone.INFO
+                            }
                         )
+                        if (inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOADING ||
+                            inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOAD_PAUSED
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { inferenceStatus.downloadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                "${DateTimeUtils.formatBytes(inferenceStatus.downloadedBytes)} / ${DateTimeUtils.formatBytes(inferenceStatus.totalDownloadBytes)}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                         Text("Runtime: ${inferenceStatus.descriptor.runtimeName}")
+                        Text("Pinned Artifact: ${inferenceStatus.descriptor.pinnedRevision}", style = MaterialTheme.typography.bodySmall)
                         Text("Quantisation: ${inferenceStatus.descriptor.quantisation}")
                         Text("Context Window: ${inferenceStatus.descriptor.contextWindowTokens} tokens")
                         Text("Approx Artifact Size: ${DateTimeUtils.formatBytes(inferenceStatus.descriptor.approxSizeBytes)}")
                         Text("Licence: ${inferenceStatus.descriptor.licence}")
+                        Text("Cactus JNI Library Bundled: ${if (inferenceStatus.cactusNativeLoaded) "Yes (libcactus.so loaded)" else "Not bundled in APK"}", style = MaterialTheme.typography.bodySmall)
+                        inferenceStatus.artifactSha256?.let { sha ->
+                            Text("Artifact SHA-256: $sha", style = MaterialTheme.typography.bodySmall)
+                        }
                         Text(inferenceStatus.statusDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -337,14 +566,35 @@ fun ModelManagementScreen(
                 }
             }
             item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryOutlinedButton("Unload Buffers", onUnloadModel, Modifier.weight(1f))
-                    SecondaryOutlinedButton(
-                        text = "Remove Model",
-                        enabled = inferenceStatus.artifactPresentOnDisk,
-                        onClick = { showRemoveConfirm = true },
-                        modifier = Modifier.weight(1f)
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOADING) {
+                            SecondaryOutlinedButton("Pause Download", onPauseDownload, Modifier.weight(1f))
+                        } else if (!inferenceStatus.artifactPresentOnDisk) {
+                            PrimaryNavyButton(
+                                text = if (inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOAD_PAUSED) "Resume Download" else "Download Q4 Bundle",
+                                icon = Icons.Default.Download,
+                                onClick = onDownloadModel,
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            PrimaryNavyButton(
+                                text = if (inferenceStatus.lifecycleState == ModelLifecycleState.READY) "Model Loaded" else "Initialise in RAM",
+                                enabled = inferenceStatus.lifecycleState != ModelLifecycleState.READY,
+                                onClick = onInitialiseModel,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SecondaryOutlinedButton("Unload Buffers", onUnloadModel, Modifier.weight(1f))
+                        SecondaryOutlinedButton(
+                            text = "Remove Model",
+                            enabled = inferenceStatus.artifactPresentOnDisk || inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOAD_PAUSED,
+                            onClick = { showRemoveConfirm = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -367,14 +617,28 @@ fun SettingsScreen(
     preferences: UserPreferences,
     keystoreStatus: KeystoreStatus,
     biometricCapability: BiometricCapability,
+    passkeys: List<PasskeyCredentialRefEntity>,
+    auditEvents: List<AuditEventEntity>,
     onBack: () -> Unit,
     onToggleBiometric: (Boolean) -> Unit,
+    onSelectLockTimeout: (Int) -> Unit,
+    onRegisterPasskey: () -> Unit,
+    onAuthenticatePasskey: () -> Unit,
     onToggleOnlineResearch: (Boolean) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
+    onUpdateGatewayUrl: (String) -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onToggleReducedMotion: (Boolean) -> Unit,
-    onToggleHaptics: (Boolean) -> Unit
+    onToggleHaptics: (Boolean) -> Unit,
+    onChangeFontScale: (Float) -> Unit,
+    onSelectPreferredExportFormat: (ExportFormat) -> Unit
 ) {
+    var gatewayInput by remember(preferences.researchGatewayUrl) { mutableStateOf(preferences.researchGatewayUrl) }
+    var fontSlider by remember(preferences.fontScaleMultiplier) { mutableFloatStateOf(preferences.fontScaleMultiplier) }
+    val passkeyState = remember(preferences.researchGatewayUrl, passkeys.size) {
+        PasskeyCredentialManager.inspectBackendState(preferences.researchGatewayUrl, passkeys.isNotEmpty())
+    }
+
     Scaffold(
         topBar = { AskDubeTopBar(title = "Settings & Security", onBack = onBack) }
     ) { innerPadding ->
@@ -405,21 +669,87 @@ fun SettingsScreen(
                                 enabled = biometricCapability == BiometricCapability.AVAILABLE
                             )
                         }
+                        Text("Background Auto-Lock Timeout", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0, 1, 5, 15).forEach { mins ->
+                                FilterChip(
+                                    selected = preferences.lockTimeoutMinutes == mins,
+                                    onClick = { onSelectLockTimeout(mins) },
+                                    label = { Text(if (mins == 0) "Immediate" else "${mins}m") }
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            item { SectionHeader("Network & Research") }
+            item { SectionHeader("Passkeys (WebAuthn / Credential Manager)") }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatusBadge(
+                            label = when (passkeyState) {
+                                PasskeyBackendState.BACKEND_NOT_CONFIGURED -> "Relying Party Gateway Not Configured"
+                                PasskeyBackendState.READY_FOR_REGISTRATION -> "Relying Party Ready — No Passkey Enrolled"
+                                PasskeyBackendState.REGISTERED -> "Passkey Enrolled (${passkeys.size})"
+                            },
+                            tone = when (passkeyState) {
+                                PasskeyBackendState.REGISTERED -> BadgeTone.SUCCESS
+                                PasskeyBackendState.READY_FOR_REGISTRATION -> BadgeTone.INFO
+                                PasskeyBackendState.BACKEND_NOT_CONFIGURED -> BadgeTone.NEUTRAL
+                            },
+                            iconOverride = Icons.Default.Fingerprint
+                        )
+                        Text(
+                            "Passkeys require a configured Cloudflare Research Gateway HTTPS URL acting as the WebAuthn Relying Party.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryOutlinedButton(
+                                text = "Register Passkey",
+                                enabled = passkeyState != PasskeyBackendState.BACKEND_NOT_CONFIGURED,
+                                onClick = onRegisterPasskey,
+                                modifier = Modifier.weight(1f)
+                            )
+                            SecondaryOutlinedButton(
+                                text = "Verify Passkey",
+                                enabled = passkeys.isNotEmpty() && passkeyState != PasskeyBackendState.BACKEND_NOT_CONFIGURED,
+                                onClick = onAuthenticatePasskey,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        passkeys.forEach { pk ->
+                            Text("• ${pk.rpId} (${pk.credentialId.take(14)}...)", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+
+            item { SectionHeader("Network & Research Gateway") }
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SettingsToggleRow("Offline-Only Mode", preferences.offlineOnlyMode, onToggleOfflineMode, "offline_mode_switch")
                         SettingsToggleRow("Online Legal Research Enabled", preferences.onlineResearchEnabled, onToggleOnlineResearch, "online_research_switch")
+                        OutlinedTextField(
+                            value = gatewayInput,
+                            onValueChange = { gatewayInput = it },
+                            label = { Text("Cloudflare Research Gateway HTTPS URL") },
+                            placeholder = { Text("https://askdube-research-gateway.<subdomain>.workers.dev") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        SecondaryOutlinedButton(
+                            text = "Save Gateway URL",
+                            icon = Icons.Default.CloudDone,
+                            onClick = { onUpdateGatewayUrl(gatewayInput) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
 
-            item { SectionHeader("Appearance & Accessibility") }
+            item { SectionHeader("Appearance, Font Scale & Export Defaults") }
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -433,8 +763,41 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                        Text("Reading Font Scale: ${(fontSlider * 100).roundToInt()}%", fontWeight = FontWeight.Medium)
+                        Slider(
+                            value = fontSlider,
+                            onValueChange = { fontSlider = it },
+                            onValueChangeFinished = { onChangeFontScale(fontSlider) },
+                            valueRange = 0.85f..1.40f
+                        )
+                        Text("Default Export Format", fontWeight = FontWeight.Medium)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ExportFormat.entries.forEach { fmt ->
+                                FilterChip(
+                                    selected = preferences.preferredExportFormat == fmt.name,
+                                    onClick = { onSelectPreferredExportFormat(fmt) },
+                                    label = { Text(fmt.extension.uppercase()) }
+                                )
+                            }
+                        }
                         SettingsToggleRow("Reduced Motion", preferences.reducedMotion, onToggleReducedMotion)
                         SettingsToggleRow("Haptic Feedback", preferences.hapticFeedbackEnabled, onToggleHaptics)
+                    }
+                }
+            }
+
+            if (auditEvents.isNotEmpty()) {
+                item { SectionHeader("Recent Local Security & Audit Events") }
+                items(auditEvents.take(12), key = { it.id }) { ev ->
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${ev.eventType} • ${ev.actor}", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                            Text(ev.description, style = MaterialTheme.typography.bodySmall)
+                            Text(DateTimeUtils.formatDateTime(ev.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -509,11 +872,11 @@ fun HelpAndDiagnosticsScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SectionHeader("Quick Guide")
-                        Text("1. Create a Matter under Matters to keep client documents isolated.")
-                        Text("2. Import PDF, DOCX, TXT, MD, or pasted text in Library for local FTS4 indexing and SHA-256 verification.")
-                        Text("3. Run Forensic Audit to extract chronologies, ZAR financials, obligations, and contradiction candidates.")
-                        Text("4. Use Legal Research for de-identified SA primary source lookups.")
-                        Text("5. Draft and explicitly review/approve legal documents before SAF export.")
+                        Text("1. Create a Matter under Matters to keep client documents strictly isolated.")
+                        Text("2. Import PDF, DOCX, XLSX, PPTX, RTF, HTML, CSV, TXT, MD, or images in Library with SHA-256 verification and manual OCR transcription.")
+                        Text("3. Run the 9-Stage Forensic Audit to extract chronologies, ZAR financials, obligations, admissions, SA citations, and contradiction candidates.")
+                        Text("4. Use Legal Research for de-identified SA primary source lookups via Cloudflare Gateway or SAFLII.")
+                        Text("5. Draft, QA-check, approve, and export to PDF/MD/TXT/HTML/RTF/CSV via SAF.")
                     }
                 }
             }

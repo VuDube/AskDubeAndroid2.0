@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,7 +21,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,6 +39,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.askdube.R
 import com.askdube.core.common.DateTimeUtils
+import com.askdube.core.database.AdmissionsDenialsEntity
 import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.ChronologyEventEntity
 import com.askdube.core.database.ConfidentialityClass
@@ -57,6 +63,8 @@ import com.askdube.core.database.DocumentEntity
 import com.askdube.core.database.DraftEntity
 import com.askdube.core.database.EvidenceItemEntity
 import com.askdube.core.database.FinancialEntryEntity
+import com.askdube.core.database.IssueElementEntity
+import com.askdube.core.database.LegalAuthorityEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.database.MatterPartyEntity
 import com.askdube.core.database.MatterStatus
@@ -77,8 +85,11 @@ import java.math.BigDecimal
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MattersListScreen(
+    isExpandedWidth: Boolean = false,
     matters: List<MatterEntity>,
     activeMatterId: String?,
+    previewMatter: MatterEntity? = null,
+    onSelectPreviewMatter: (String) -> Unit = {},
     onOpenMatter: (String) -> Unit,
     onCreateMatter: (
         name: String,
@@ -128,84 +139,123 @@ fun MattersListScreen(
             }
         }
     ) { innerPadding ->
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                label = { Text("Search matters by name, reference, or case number") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                listOf("All", "Active", "Pending", "Archived", "Criminal", "Civil").forEach { opt ->
-                    FilterChip(
-                        selected = filterOption == opt,
-                        onClick = { filterOption = opt },
-                        label = { Text(opt) }
-                    )
-                }
-            }
-
-            if (filtered.isEmpty()) {
-                EmptyStateCard(
-                    title = "No Matters Found",
-                    description = "Create a matter to organise parties, documents, chronologies, ZAR schedules, and drafts.",
-                    primaryActionLabel = "New Matter",
-                    onPrimaryAction = { showNewMatterSheet = true },
-                    illustrationRes = R.drawable.img_empty_matters
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Search matters by name, reference, or case number") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 80.dp)
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filtered, key = { it.id }) { matter ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenMatter(matter.id) },
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(
-                                width = if (matter.id == activeMatterId) 2.dp else 1.dp,
-                                color = if (matter.id == activeMatterId) PrimaryNavy else MaterialTheme.colorScheme.outline
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(matter.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                    StatusBadge(matter.status, BadgeTone.INFO)
-                                }
-                                Text(
-                                    text = "${matter.reference} • ${matter.type}" +
-                                        (if (matter.courtOrForum.isNotBlank()) " • ${matter.courtOrForum}" else ""),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    listOf("All", "Active", "Pending", "Archived", "Criminal", "Civil").forEach { opt ->
+                        FilterChip(
+                            selected = filterOption == opt,
+                            onClick = { filterOption = opt },
+                            label = { Text(opt) }
+                        )
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    EmptyStateCard(
+                        title = "No Matters Found",
+                        description = "Create a matter to organise parties, documents, chronologies, ZAR schedules, and drafts.",
+                        primaryActionLabel = "New Matter",
+                        onPrimaryAction = { showNewMatterSheet = true },
+                        illustrationRes = R.drawable.img_empty_matters
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 80.dp)
+                    ) {
+                        items(filtered, key = { it.id }) { matter ->
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (isExpandedWidth) onSelectPreviewMatter(matter.id)
+                                        else onOpenMatter(matter.id)
+                                    },
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(
+                                    width = if (matter.id == activeMatterId) 2.dp else 1.dp,
+                                    color = if (matter.id == activeMatterId) PrimaryNavy else MaterialTheme.colorScheme.outline
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ConfidentialityBadge(matter.confidentiality)
-                                    if (matter.id == activeMatterId) {
-                                        StatusBadge("Active Context", BadgeTone.SUCCESS)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(matter.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                        StatusBadge(matter.status, BadgeTone.INFO)
+                                    }
+                                    Text(
+                                        text = "${matter.reference} • ${matter.type}" +
+                                            (if (matter.courtOrForum.isNotBlank()) " • ${matter.courtOrForum}" else ""),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        ConfidentialityBadge(matter.confidentiality)
+                                        if (matter.id == activeMatterId) {
+                                            StatusBadge("Active Context", BadgeTone.SUCCESS)
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            if (isExpandedWidth) {
+                VerticalDivider()
+                val shown = previewMatter ?: filtered.firstOrNull()
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (shown == null) {
+                        Text("Select a matter from the list to inspect its workspace summary.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Text(shown.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text("${shown.reference} • ${shown.type} • ${shown.jurisdiction}", style = MaterialTheme.typography.bodyMedium)
+                        ConfidentialityBadge(shown.confidentiality)
+                        if (shown.courtOrForum.isNotBlank()) Text("Court: ${shown.courtOrForum}")
+                        if (shown.caseNumber.isNotBlank()) Text("Case No: ${shown.caseNumber}")
+                        if (shown.instructions.isNotBlank()) Text("Instructions: ${shown.instructions}")
+                        if (shown.description.isNotBlank()) Text("Summary: ${shown.description}")
+                        Spacer(Modifier.height(8.dp))
+                        PrimaryNavyButton(
+                            text = "Open Full 13-Section Workspace",
+                            onClick = { onOpenMatter(shown.id) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -262,41 +312,11 @@ fun MattersListScreen(
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = court,
-                    onValueChange = { court = it },
-                    label = { Text("Court / Forum (e.g. High Court GP)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = caseNo,
-                    onValueChange = { caseNo = it },
-                    label = { Text("Case Number (if issued)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = stage,
-                    onValueChange = { stage = it },
-                    label = { Text("Procedural Stage") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = instructions,
-                    onValueChange = { instructions = it },
-                    label = { Text("Instructions & Scope") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Matter Summary") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                OutlinedTextField(court, { court = it }, label = { Text("Court / Forum (e.g. High Court GP)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(caseNo, { caseNo = it }, label = { Text("Case Number (if issued)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(stage, { stage = it }, label = { Text("Procedural Stage") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(instructions, { instructions = it }, label = { Text("Instructions & Scope") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(description, { description = it }, label = { Text("Matter Summary") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
                 Text("Confidentiality Classification", style = MaterialTheme.typography.labelLarge)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
@@ -360,10 +380,14 @@ fun MatterDetailScreen(
     obligations: List<ObligationEntity>,
     financials: List<FinancialEntryEntity>,
     contradictions: List<ContradictionEntity>,
+    authorities: List<LegalAuthorityEntity>,
+    issues: List<IssueElementEntity>,
+    admissions: List<AdmissionsDenialsEntity>,
     drafts: List<DraftEntity>,
     auditEvents: List<AuditEventEntity>,
     onBack: () -> Unit,
     onSetActiveMatter: (String) -> Unit,
+    onEditMatter: (MatterEntity, String, String, String, String, String, String, String, ConfidentialityClass) -> Unit,
     onArchiveMatter: (String) -> Unit,
     onDeleteMatter: (String) -> Unit,
     onRunAudit: (String, Set<String>) -> Unit,
@@ -372,28 +396,43 @@ fun MatterDetailScreen(
     onUpdateChronologyReview: (ChronologyEventEntity, ReviewDecisionStatus) -> Unit,
     onUpdateContradictionReview: (ContradictionEntity, ReviewDecisionStatus) -> Unit,
     onAddFinancialEntry: (String, String, String, String, Boolean, Boolean, String) -> Unit,
-    onToggleFinancialReconciled: (FinancialEntryEntity) -> Unit
+    onToggleFinancialReconciled: (FinancialEntryEntity) -> Unit,
+    onAddIssueElement: (String, String, String, String, String) -> Unit,
+    onToggleIssueStatus: (IssueElementEntity) -> Unit,
+    onAddLegalAuthority: (String, String, String, String, String, String) -> Unit,
+    onUpdateAdmissionReview: (AdmissionsDenialsEntity, ReviewDecisionStatus) -> Unit
 ) {
     if (matter == null) {
         Scaffold(topBar = { AskDubeTopBar("Matter Not Found", onBack = onBack) }) { p ->
-            Column(Modifier.padding(p).padding(16.dp)) {
-                Text("This matter could not be loaded.")
-            }
+            Column(Modifier.padding(p).padding(16.dp)) { Text("This matter could not be loaded.") }
         }
         return
     }
 
     var selectedSection by remember { mutableIntStateOf(0) }
+    var chronoTimelineMode by remember { mutableStateOf(false) }
+    var showEditMatterSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showAddPartySheet by remember { mutableStateOf(false) }
     var showAddEventSheet by remember { mutableStateOf(false) }
     var showAddFinancialSheet by remember { mutableStateOf(false) }
+    var showAddIssueSheet by remember { mutableStateOf(false) }
+    var showAddAuthoritySheet by remember { mutableStateOf(false) }
 
     val sections = listOf(
-        "Overview", "Parties (${parties.size})", "Docs (${documents.size})",
-        "Chronology (${chronology.size})", "Evidence (${evidence.size})",
-        "Obligations (${obligations.size})", "Financials (${financials.size})",
-        "Contradictions (${contradictions.size})", "Drafts (${drafts.size})", "Audit Log"
+        "Overview",
+        "Parties (${parties.size})",
+        "Instructions",
+        "Docs (${documents.size})",
+        "Chronology (${chronology.size})",
+        "Issues (${issues.size})",
+        "Evidence (${evidence.size})",
+        "Authorities (${authorities.size})",
+        "Obligations (${obligations.size})",
+        "Financials (${financials.size})",
+        "Admissions (${admissions.size})",
+        "Contradictions (${contradictions.size})",
+        "Drafts (${drafts.size}) & Log"
     )
 
     Scaffold(
@@ -403,6 +442,9 @@ fun MatterDetailScreen(
                 subtitle = "${matter.reference} • ${matter.status}",
                 onBack = onBack,
                 actions = {
+                    IconButton(onClick = { showEditMatterSheet = true }) {
+                        Icon(Icons.Default.Edit, contentDescription = "Edit matter")
+                    }
                     IconButton(onClick = { onArchiveMatter(matter.id) }) {
                         Icon(Icons.Default.Archive, contentDescription = "Archive matter")
                     }
@@ -451,7 +493,7 @@ fun MatterDetailScreen(
                                     if (matter.courtOrForum.isNotBlank()) Text("Court / Forum: ${matter.courtOrForum}")
                                     if (matter.caseNumber.isNotBlank()) Text("Case No: ${matter.caseNumber}")
                                     if (matter.proceduralStage.isNotBlank()) Text("Stage: ${matter.proceduralStage}")
-                                    if (matter.instructions.isNotBlank()) Text("Instructions: ${matter.instructions}")
+                                    Text("Responsible Practitioner: ${matter.responsiblePractitioner}")
                                     if (matter.description.isNotBlank()) Text("Summary: ${matter.description}")
                                     ConfidentialityBadge(matter.confidentiality)
                                 }
@@ -476,44 +518,67 @@ fun MatterDetailScreen(
                     }
 
                     1 -> { // Parties
-                        item {
-                            PrimaryNavyButton("Add Party", { showAddPartySheet = true }, Modifier.fillMaxWidth())
-                        }
+                        item { PrimaryNavyButton("Add Party", { showAddPartySheet = true }, Modifier.fillMaxWidth()) }
                         items(parties, key = { it.id }) { party ->
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(party.name, fontWeight = FontWeight.SemiBold)
                                     Text("${party.role} • ${party.partyType}", style = MaterialTheme.typography.bodySmall)
-                                    if (party.sourceRef.isNotBlank()) {
-                                        Text("Source: ${party.sourceRef}", style = MaterialTheme.typography.labelSmall)
-                                    }
+                                    if (party.relationshipNote.isNotBlank()) Text(party.relationshipNote, style = MaterialTheme.typography.bodySmall)
+                                    if (party.sourceRef.isNotBlank()) Text("Source: ${party.sourceRef}", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
                     }
 
-                    2 -> { // Docs
+                    2 -> { // Instructions & Scope
+                        item {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Client Instructions & Procedural Brief", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        matter.instructions.ifBlank { "No formal instructions recorded yet. Tap Edit in the top bar to capture instructions, relief sought, and prescription deadlines." },
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    SecondaryOutlinedButton("Edit Matter Metadata & Instructions", { showEditMatterSheet = true }, Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+                    }
+
+                    3 -> { // Documents
                         items(documents, key = { it.id }) { doc ->
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(doc.fileName, fontWeight = FontWeight.SemiBold)
-                                    Text("${doc.chunkCount} chunks • SHA-256 ${doc.sha256Hash.take(12)}", style = MaterialTheme.typography.labelSmall)
+                                    Text("v${doc.versionNumber} • ${doc.chunkCount} chunks • SHA-256 ${doc.sha256Hash.take(12)}", style = MaterialTheme.typography.labelSmall)
                                     StatusBadge(doc.state, BadgeTone.INFO)
                                 }
                             }
                         }
                     }
 
-                    3 -> { // Chronology
+                    4 -> { // Chronology (Timeline vs List toggle)
                         item {
-                            PrimaryNavyButton("Add Chronology Event", { showAddEventSheet = true }, Modifier.fillMaxWidth())
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PrimaryNavyButton("Add Event", { showAddEventSheet = true }, Modifier.weight(1f))
+                                FilterChip(
+                                    selected = chronoTimelineMode,
+                                    onClick = { chronoTimelineMode = !chronoTimelineMode },
+                                    leadingIcon = { Icon(if (chronoTimelineMode) Icons.Default.ViewList else Icons.Default.Timeline, contentDescription = null) },
+                                    label = { Text(if (chronoTimelineMode) "List" else "Timeline") }
+                                )
+                            }
                         }
                         items(chronology, key = { it.id }) { ev ->
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = if (chronoTimelineMode) BorderStroke(1.5.dp, PrimaryNavy) else null
+                            ) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(
-                                            text = if (ev.isApproximateDate) "~ ${ev.dateLabel}" else ev.dateLabel,
+                                            text = (if (chronoTimelineMode) "● " else "") + (if (ev.isApproximateDate) "~ ${ev.dateLabel}" else ev.dateLabel),
                                             fontWeight = FontWeight.Bold,
                                             color = PrimaryNavy
                                         )
@@ -532,7 +597,25 @@ fun MatterDetailScreen(
                         }
                     }
 
-                    4 -> { // Evidence
+                    5 -> { // Issues & Elements
+                        item { PrimaryNavyButton("Add Legal Issue / Element", { showAddIssueSheet = true }, Modifier.fillMaxWidth()) }
+                        items(issues, key = { it.id }) { issue ->
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(issue.issueTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                        StatusBadge(issue.status, if (issue.status == "Supported") BadgeTone.SUCCESS else BadgeTone.WARNING)
+                                    }
+                                    Text("Standard / Statute: ${issue.legalStandard}", style = MaterialTheme.typography.bodySmall)
+                                    if (issue.onusParty.isNotBlank()) Text("Onus: ${issue.onusParty}", style = MaterialTheme.typography.labelSmall)
+                                    if (issue.evidentialGapNote.isNotBlank()) Text("Gap: ${issue.evidentialGapNote}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                    TextButton({ onToggleIssueStatus(issue) }) { Text("Cycle Status") }
+                                }
+                            }
+                        }
+                    }
+
+                    6 -> { // Evidence
                         items(evidence, key = { it.id }) { ev ->
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -544,7 +627,26 @@ fun MatterDetailScreen(
                         }
                     }
 
-                    5 -> { // Obligations
+                    7 -> { // Legal Authorities
+                        item { PrimaryNavyButton("Add Legal Authority", { showAddAuthoritySheet = true }, Modifier.fillMaxWidth()) }
+                        items(authorities, key = { it.id }) { auth ->
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(auth.citationTitle, fontWeight = FontWeight.SemiBold)
+                                    Text("${auth.authorityType} • ${auth.jurisdiction} • ${auth.neutralCitationOrActNo}", style = MaterialTheme.typography.bodySmall)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        StatusBadge(auth.bindingStatus, BadgeTone.INFO)
+                                        StatusBadge(auth.currencyStatus, BadgeTone.WARNING)
+                                    }
+                                    if (auth.ratioOrRuleSummary.isNotBlank()) {
+                                        Text(auth.ratioOrRuleSummary, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    8 -> { // Obligations
                         items(obligations, key = { it.id }) { ob ->
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -556,7 +658,7 @@ fun MatterDetailScreen(
                         }
                     }
 
-                    6 -> { // Financials (Decimal-safe ZAR)
+                    9 -> { // Financials
                         item {
                             val totalDebits = financials.filter { it.isDebit }.sumOf { it.amountCents }
                             val totalCredits = financials.filter { !it.isDebit }.sumOf { it.amountCents }
@@ -588,7 +690,29 @@ fun MatterDetailScreen(
                         }
                     }
 
-                    7 -> { // Contradictions
+                    10 -> { // Admissions & Denials
+                        items(admissions, key = { it.id }) { adm ->
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        StatusBadge(adm.classification, BadgeTone.INFO)
+                                        if (adm.withoutPrejudiceFlag) {
+                                            StatusBadge("WITHOUT PREJUDICE", BadgeTone.ERROR)
+                                        }
+                                        StatusBadge(adm.reviewStatus, BadgeTone.NEUTRAL)
+                                    }
+                                    Text(adm.statementText, style = MaterialTheme.typography.bodySmall)
+                                    Text("Party: ${adm.partyName} • ${adm.sourceDocumentTitle} (${adm.sourceLocator})", style = MaterialTheme.typography.labelSmall)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton({ onUpdateAdmissionReview(adm, ReviewDecisionStatus.REVIEWED) }) { Text("Confirm") }
+                                        TextButton({ onUpdateAdmissionReview(adm, ReviewDecisionStatus.REJECTED) }) { Text("Dismiss") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    11 -> { // Contradictions
                         items(contradictions, key = { it.id }) { con ->
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -605,11 +729,11 @@ fun MatterDetailScreen(
                         }
                     }
 
-                    8 -> { // Drafts
-                        items(drafts, key = { it.id }) { draft ->
+                    12 -> { // Drafts & Audit Log
+                        items(drafts, key = { "d_${it.id}" }) { draft ->
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(draft.title, fontWeight = FontWeight.SemiBold)
+                                    Text("Draft: ${draft.title}", fontWeight = FontWeight.SemiBold)
                                     StatusBadge(
                                         label = if (draft.approvalStatus == "APPROVED") "Approved" else "Draft — Not Approved",
                                         tone = if (draft.approvalStatus == "APPROVED") BadgeTone.SUCCESS else BadgeTone.WARNING
@@ -617,11 +741,8 @@ fun MatterDetailScreen(
                                 }
                             }
                         }
-                    }
-
-                    9 -> { // Audit Log
-                        items(auditEvents, key = { it.id }) { ev ->
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        items(auditEvents, key = { "a_${it.id}" }) { ev ->
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                                 Column(Modifier.padding(12.dp)) {
                                     Text(ev.eventType, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                     Text(ev.description, style = MaterialTheme.typography.bodySmall)
@@ -631,6 +752,36 @@ fun MatterDetailScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showEditMatterSheet) {
+        var eName by remember(matter.id) { mutableStateOf(matter.name) }
+        var eRef by remember(matter.id) { mutableStateOf(matter.reference) }
+        var eCourt by remember(matter.id) { mutableStateOf(matter.courtOrForum) }
+        var eCaseNo by remember(matter.id) { mutableStateOf(matter.caseNumber) }
+        var eStage by remember(matter.id) { mutableStateOf(matter.proceduralStage) }
+        var eInstructions by remember(matter.id) { mutableStateOf(matter.instructions) }
+        var eDesc by remember(matter.id) { mutableStateOf(matter.description) }
+        var eConf by remember(matter.id) {
+            mutableStateOf(runCatching { ConfidentialityClass.valueOf(matter.confidentiality) }.getOrDefault(ConfidentialityClass.CONFIDENTIAL))
+        }
+        ModalBottomSheet(onDismissRequest = { showEditMatterSheet = false }) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Edit Matter Metadata", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(eName, { eName = it }, label = { Text("Matter Name") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(eRef, { eRef = it }, label = { Text("Reference") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(eCourt, { eCourt = it }, label = { Text("Court / Forum") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(eCaseNo, { eCaseNo = it }, label = { Text("Case No") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(eStage, { eStage = it }, label = { Text("Procedural Stage") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(eInstructions, { eInstructions = it }, label = { Text("Instructions") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(eDesc, { eDesc = it }, label = { Text("Summary") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                PrimaryNavyButton("Save Changes", {
+                    onEditMatter(matter, eName, eRef, eCourt, eCaseNo, eStage, eDesc, eInstructions, eConf)
+                    showEditMatterSheet = false
+                }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -692,6 +843,58 @@ fun MatterDetailScreen(
                     if (dateLabel.isNotBlank() && desc.isNotBlank()) {
                         onAddChronologyEvent(matter.id, dateLabel, approx, desc, party, src, "Manual Entry")
                         showAddEventSheet = false
+                    }
+                }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showAddIssueSheet) {
+        var iTitle by remember { mutableStateOf("") }
+        var iStd by remember { mutableStateOf("") }
+        var iOnus by remember { mutableStateOf("") }
+        var iGap by remember { mutableStateOf("") }
+        ModalBottomSheet(onDismissRequest = { showAddIssueSheet = false }) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Add Legal Issue / Element", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(iTitle, { iTitle = it }, label = { Text("Issue / Charge / Cause Element") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(iStd, { iStd = it }, label = { Text("Statutory / Common-Law Test") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(iOnus, { iOnus = it }, label = { Text("Onus of Proof") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(iGap, { iGap = it }, label = { Text("Evidential Gap / Note") }, modifier = Modifier.fillMaxWidth())
+                PrimaryNavyButton("Save Issue", {
+                    if (iTitle.isNotBlank()) {
+                        onAddIssueElement(matter.id, iTitle, iStd, iOnus, iGap)
+                        showAddIssueSheet = false
+                    }
+                }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showAddAuthoritySheet) {
+        var aTitle by remember { mutableStateOf("") }
+        var aType by remember { mutableStateOf("Statute") }
+        var aCit by remember { mutableStateOf("") }
+        var aCourt by remember { mutableStateOf("") }
+        var aSummary by remember { mutableStateOf("") }
+        ModalBottomSheet(onDismissRequest = { showAddAuthoritySheet = false }) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Add Legal Authority", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(aTitle, { aTitle = it }, label = { Text("Case Name or Act Title") }, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Statute", "Judgment", "Rule", "Directive").forEach { t ->
+                        FilterChip(selected = aType == t, onClick = { aType = t }, label = { Text(t) })
+                    }
+                }
+                OutlinedTextField(aCit, { aCit = it }, label = { Text("Neutral Citation / Act No") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(aCourt, { aCourt = it }, label = { Text("Court / Legislature") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(aSummary, { aSummary = it }, label = { Text("Ratio / Rule Summary") }, modifier = Modifier.fillMaxWidth())
+                PrimaryNavyButton("Save Authority", {
+                    if (aTitle.isNotBlank()) {
+                        onAddLegalAuthority(matter.id, aTitle, aType, aCit, aCourt, aSummary)
+                        showAddAuthoritySheet = false
                     }
                 }, Modifier.fillMaxWidth())
                 Spacer(Modifier.height(16.dp))

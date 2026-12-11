@@ -3,18 +3,23 @@ package com.askdube.core.security
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.askdube.core.common.AppError
 import java.io.InputStream
+import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 data class KeystoreStatus(
     val keystoreAvailable: Boolean,
     val masterKeyExists: Boolean,
     val algorithm: String,
+    val supportsEnvelopeWrapping: Boolean = true,
     val errorSummary: String? = null
 )
 
@@ -23,6 +28,7 @@ object KeystoreCryptoManager {
     private const val MASTER_KEY_ALIAS = "askdube_vault_master_aes256"
     private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_LENGTH_BITS = 128
+    private val ENVELOPE_MAGIC = byteArrayOf('A'.code.toByte(), 'K'.code.toByte(), 'D'.code.toByte(), '1'.code.toByte())
 
     fun ensureMasterKey(): KeystoreStatus {
         return try {
@@ -47,13 +53,15 @@ object KeystoreCryptoManager {
             KeystoreStatus(
                 keystoreAvailable = true,
                 masterKeyExists = exists,
-                algorithm = "AES-256-GCM (Android Keystore)"
+                algorithm = "AES-256-GCM (Android Keystore)",
+                supportsEnvelopeWrapping = exists
             )
         } catch (t: Throwable) {
             KeystoreStatus(
                 keystoreAvailable = false,
                 masterKeyExists = false,
                 algorithm = "Unavailable",
+                supportsEnvelopeWrapping = false,
                 errorSummary = t.message ?: "Keystore initialization failed"
             )
         }
@@ -66,13 +74,15 @@ object KeystoreCryptoManager {
             KeystoreStatus(
                 keystoreAvailable = true,
                 masterKeyExists = exists,
-                algorithm = if (exists) "AES-256-GCM (Android Keystore)" else "Key not yet generated"
+                algorithm = if (exists) "AES-256-GCM (Android Keystore)" else "Key not yet generated",
+                supportsEnvelopeWrapping = exists
             )
         } catch (t: Throwable) {
             KeystoreStatus(
                 keystoreAvailable = false,
                 masterKeyExists = false,
                 algorithm = "Unavailable",
+                supportsEnvelopeWrapping = false,
                 errorSummary = t.message
             )
         }
@@ -103,6 +113,88 @@ object KeystoreCryptoManager {
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
         String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }
+
+    /**
+     * Generates a fresh per-object 256-bit AES Data Encryption Key (DEK),
+     * encrypts the payload using AES-256-GCM, and wraps the DEK using either
+     * Android Keystore master key or a provided 256-bit wrapping key (for JVM tests).
+     *
+     * Wire format AKD1:
+     * [4B magic "AKD1"][1B wrapIvLen][wrapIv][2B wrappedDekLen][wrappedDek][1B dataIvLen][dataIv][ciphertext+tag]
+     */
+    fun encryptEnvelope(plaintextBytes: ByteArray, explicitKek: SecretKey? = null): Result<ByteArray> = runCatching {
+        val dekBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val dekSpec = SecretKeySpec(dekBytes, "AES")
+
+        val dataIv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val dataCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        dataCipher.init(Cipher.ENCRYPT_MODE, dekSpec, GCMParameterSpec(GCM_TAG_LENGTH_BITS, dataIv))
+        val ciphertext = dataCipher.doFinal(plaintextBytes)
+
+        val kek = explicitKek ?: run {
+            ensureMasterKey()
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
+                ?: throw AppError.EncryptionFailed("Android Keystore master key unavailable.")
+        }
+
+        val wrapCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        if (explicitKek != null) {
+            val wrapIv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            wrapCipher.init(Cipher.ENCRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_LENGTH_BITS, wrapIv))
+        } else {
+            wrapCipher.init(Cipher.ENCRYPT_MODE, kek)
+        }
+        val wrapIv = wrapCipher.iv
+        val wrappedDek = wrapCipher.doFinal(dekBytes)
+        dekBytes.fill(0)
+
+        val total = 4 + 1 + wrapIv.size + 2 + wrappedDek.size + 1 + dataIv.size + ciphertext.size
+        ByteBuffer.allocate(total).apply {
+            put(ENVELOPE_MAGIC)
+            put(wrapIv.size.toByte())
+            put(wrapIv)
+            putShort(wrappedDek.size.toShort())
+            put(wrappedDek)
+            put(dataIv.size.toByte())
+            put(dataIv)
+            put(ciphertext)
+        }.array()
+    }
+
+    fun decryptEnvelope(envelopeBytes: ByteArray, explicitKek: SecretKey? = null): Result<ByteArray> = runCatching {
+        if (envelopeBytes.size < 16) throw AppError.DecryptionFailed("Envelope too short.")
+        val buf = ByteBuffer.wrap(envelopeBytes)
+        val magic = ByteArray(4).also { buf.get(it) }
+        if (!magic.contentEquals(ENVELOPE_MAGIC)) {
+            throw AppError.DecryptionFailed("Unrecognised envelope magic header.")
+        }
+        val wrapIvLen = buf.get().toInt() and 0xFF
+        val wrapIv = ByteArray(wrapIvLen).also { buf.get(it) }
+        val wrappedDekLen = buf.short.toInt() and 0xFFFF
+        val wrappedDek = ByteArray(wrappedDekLen).also { buf.get(it) }
+        val dataIvLen = buf.get().toInt() and 0xFF
+        val dataIv = ByteArray(dataIvLen).also { buf.get(it) }
+        val ciphertext = ByteArray(buf.remaining()).also { buf.get(it) }
+
+        val kek = explicitKek ?: run {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
+                ?: throw AppError.DecryptionFailed("Android Keystore master key unavailable.")
+        }
+
+        val unwrapCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        unwrapCipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_LENGTH_BITS, wrapIv))
+        val dekBytes = unwrapCipher.doFinal(wrappedDek)
+        try {
+            val dekSpec = SecretKeySpec(dekBytes, "AES")
+            val dataCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            dataCipher.init(Cipher.DECRYPT_MODE, dekSpec, GCMParameterSpec(GCM_TAG_LENGTH_BITS, dataIv))
+            dataCipher.doFinal(ciphertext)
+        } finally {
+            dekBytes.fill(0)
+        }
     }
 
     fun sha256(bytes: ByteArray): String {

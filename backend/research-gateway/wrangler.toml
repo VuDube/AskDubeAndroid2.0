@@ -1,0 +1,16 @@
+name = "askdube-research-gateway"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+workers_dev = true
+
+[vars]
+ALLOWED_SA_HOSTS = "www.saflii.org,saflii.org,www.gov.za,gov.za,www.judiciary.org.za,judiciary.org.za,www.justice.gov.za,justice.gov.za,www.parliament.gov.za,parliament.gov.za"
+RATE_LIMIT_MAX_PER_MIN = "30"
+MAX_QUERY_CHARS = "320"
+MAX_FETCH_BYTES = "131072"
+
+# Secrets MUST be configured via `wrangler secret put` and NEVER committed here:
+# - BRAVE_API_KEY
+# - EXA_API_KEY
+# - PASSKEY_RP_ID
+# - PASSKEY_ORIGIN

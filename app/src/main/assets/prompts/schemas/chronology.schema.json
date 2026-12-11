@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChronologyEvent",
+  "type": "object",
+  "required": ["id", "matterId", "dateLabel", "isApproximateDate", "eventDescription", "reviewStatus"],
+  "properties": {
+    "id": { "type": "string" },
+    "matterId": { "type": "string" },
+    "dateLabel": { "type": "string" },
+    "isApproximateDate": { "type": "boolean" },
+    "sortTimestamp": { "type": "integer" },
+    "eventDescription": { "type": "string" },
+    "partyInvolved": { "type": "string" },
+    "sourceDocumentId": { "type": ["string", "null"] },
+    "sourceDocumentTitle": { "type": "string" },
+    "sourceLocator": { "type": "string" },
+    "reviewStatus": { "type": "string", "enum": ["UNREVIEWED", "REVIEWED", "FLAGGED", "REJECTED"] }
+  }
+}

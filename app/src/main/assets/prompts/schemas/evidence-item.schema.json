@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EvidenceItem",
+  "type": "object",
+  "required": ["id", "matterId", "evidenceCode", "description", "verificationStatus", "reviewStatus"],
+  "properties": {
+    "id": { "type": "string" },
+    "matterId": { "type": "string" },
+    "evidenceCode": { "type": "string" },
+    "description": { "type": "string" },
+    "issueOrElement": { "type": "string" },
+    "sourceDocumentId": { "type": ["string", "null"] },
+    "sourceDocumentTitle": { "type": "string" },
+    "sourceLocator": { "type": "string" },
+    "sha256Hash": { "type": "string" },
+    "verificationStatus": { "type": "string" },
+    "reviewStatus": { "type": "string", "enum": ["UNREVIEWED", "REVIEWED", "FLAGGED", "REJECTED"] }
+  }
+}

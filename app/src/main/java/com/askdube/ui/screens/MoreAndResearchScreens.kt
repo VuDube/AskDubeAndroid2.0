@@ -19,8 +19,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.HelpOutline
@@ -90,16 +92,16 @@ fun MoreScreen(
                 MoreNavCard("Legal Research", "De-identified SA primary sources, SAFLII & gov.za", Icons.Default.Policy, onNavigateResearch)
             }
             item {
-                MoreNavCard("Forensic Investigation", "Multi-document audit, chronology, ZAR & contradictions", Icons.Default.FactCheck, onNavigateForensics)
+                MoreNavCard("Forensic Investigation", "9-stage multi-document audit, ZAR & contradictions", Icons.Default.FactCheck, onNavigateForensics)
             }
             item {
-                MoreNavCard("Drafting Studio", "SA legal drafts, QA checks, practitioner approval & export", Icons.Default.EditNote, onNavigateDrafting)
+                MoreNavCard("Drafting Studio", "19 SA legal templates, QA checks, approval & multi-format export", Icons.Default.EditNote, onNavigateDrafting)
             }
             item {
-                MoreNavCard("Workflows & Skills", "Versioned skill registry & execution ledger", Icons.Default.AccountTree, onNavigateWorkflows)
+                MoreNavCard("Workflows & Skills", "17-skill registry & persisted execution ledger", Icons.Default.AccountTree, onNavigateWorkflows)
             }
             item {
-                MoreNavCard("Reports & Exports", "Matter summary, chronology & financial schedules", Icons.Default.Assessment, onNavigateReports)
+                MoreNavCard("Reports & Exports", "Matter summary, chronology & SHA-256 export registry", Icons.Default.Assessment, onNavigateReports)
             }
 
             item {
@@ -107,10 +109,10 @@ fun MoreScreen(
                 SectionHeader("Resources")
             }
             item {
-                MoreNavCard("Storage & Cloud Connections", "Google Drive, OneDrive, Dropbox & S3/R2/B2/MinIO", Icons.Default.Cloud, onNavigateCloud)
+                MoreNavCard("Storage & Cloud Connections", "Google Drive, OneDrive, Dropbox, S3/R2/B2 & Sync Conflicts", Icons.Default.Cloud, onNavigateCloud)
             }
             item {
-                MoreNavCard("AI Model Management", "Qwen3-0.6B Cactus runtime & device memory policy", Icons.Default.Memory, onNavigateModels)
+                MoreNavCard("AI Model Management", "Qwen3-0.6B Cactus lifecycle, SHA-256 & 4 GB memory governor", Icons.Default.Memory, onNavigateModels)
             }
 
             item {
@@ -118,7 +120,7 @@ fun MoreScreen(
                 SectionHeader("Application")
             }
             item {
-                MoreNavCard("Settings, Security & Privacy", "Biometric lock, Keystore status, offline & theme", Icons.Default.Settings, onNavigateSettings)
+                MoreNavCard("Settings, Security & Privacy", "Biometric lock, timeout, passkeys, gateway & accessibility", Icons.Default.Settings, onNavigateSettings)
             }
             item {
                 MoreNavCard("Help, Diagnostics & About", "Device diagnostics, help topics & licences", Icons.Default.HelpOutline, onNavigateHelp)
@@ -163,22 +165,35 @@ fun ResearchScreen(
     activeMatter: MatterEntity?,
     onlineResearchEnabled: Boolean,
     offlineOnlyMode: Boolean,
+    gatewayUrl: String,
     isSearching: Boolean,
     lastWarning: String?,
     records: List<ResearchRecordEntity>,
     onBack: () -> Unit,
     onInspectPrivacy: (String) -> PrivacyAuditReport,
-    onExecuteSearch: (String, String, String, String, String?) -> Unit,
+    onExecuteSearch: (String, String, String, String, String, String?) -> Unit,
+    onSaveToMatterAuthorities: (ResearchRecordEntity, String) -> Unit,
+    onGenerateDraftMemo: (ResearchRecordEntity) -> Unit,
     onDeleteRecord: (ResearchRecordEntity) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var jurisdiction by remember { mutableStateOf("South Africa") }
     var sourceProfile by remember { mutableStateOf("Official Primary Sources") }
+    var dateScope by remember { mutableStateOf("All Dates") }
     var pendingPrivacyReport by remember { mutableStateOf<PrivacyAuditReport?>(null) }
     val uriHandler = LocalUriHandler.current
 
+    val jurisdictions = listOf(
+        "South Africa",
+        "Constitutional / National",
+        "Provincial High Court",
+        "Comparative Foreign (Non-Binding)"
+    )
+    val dateScopes = listOf("All Dates", "Last 2 Years", "Last 5 Years", "Pre-2010 Historical")
+    val profiles = listOf("Official Primary Sources", "SAFLII", "Courts", "Gov Publications", "Secondary")
+
     Scaffold(
-        topBar = { AskDubeTopBar(title = "Legal Research", subtitle = jurisdiction, onBack = onBack) }
+        topBar = { AskDubeTopBar(title = "Legal Research", subtitle = "$jurisdiction • $dateScope", onBack = onBack) }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -188,13 +203,20 @@ fun ResearchScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                if (!onlineResearchEnabled || offlineOnlyMode) {
-                    StatusBadge(
-                        label = if (offlineOnlyMode) "Offline Mode Active" else "Online Research Disabled (Local Portal Mode)",
-                        tone = BadgeTone.WARNING
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!onlineResearchEnabled || offlineOnlyMode) {
+                        StatusBadge(
+                            label = if (offlineOnlyMode) "Offline Mode Active" else "Online Research Disabled (Local Portal Mode)",
+                            tone = BadgeTone.WARNING
+                        )
+                    } else {
+                        StatusBadge("Online Research Enabled (De-identified Queries)", BadgeTone.INFO)
+                    }
+                    Text(
+                        text = if (gatewayUrl.isNotBlank()) "Gateway: $gatewayUrl" else "Gateway not set in Settings — using direct SAFLII fallback when online.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                } else {
-                    StatusBadge("Online Research Enabled (De-identified Queries)", BadgeTone.INFO)
                 }
             }
 
@@ -224,9 +246,28 @@ fun ResearchScreen(
             }
 
             item {
+                Text("Jurisdiction Scope", style = MaterialTheme.typography.labelLarge)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Official Primary Sources", "SAFLII", "Courts", "Gov Publications", "Secondary").forEach { prof ->
+                    jurisdictions.forEach { jur ->
+                        FilterChip(selected = jurisdiction == jur, onClick = { jurisdiction = jur }, label = { Text(jur) })
+                    }
+                }
+            }
+
+            item {
+                Text("Source Profile", style = MaterialTheme.typography.labelLarge)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    profiles.forEach { prof ->
                         FilterChip(selected = sourceProfile == prof, onClick = { sourceProfile = prof }, label = { Text(prof) })
+                    }
+                }
+            }
+
+            item {
+                Text("Date Scope", style = MaterialTheme.typography.labelLarge)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    dateScopes.forEach { scope ->
+                        FilterChip(selected = dateScope == scope, onClick = { dateScope = scope }, label = { Text(scope) })
                     }
                 }
             }
@@ -251,7 +292,7 @@ fun ResearchScreen(
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(rec.title, fontWeight = FontWeight.SemiBold)
-                        Text("${rec.publisher} • ${rec.sourceType} • ${DateTimeUtils.formatDate(rec.retrievedAt)}", style = MaterialTheme.typography.bodySmall)
+                        Text("${rec.publisher} • ${rec.jurisdiction} • ${DateTimeUtils.formatDate(rec.retrievedAt)}", style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             StatusBadge(rec.authorityStatus, BadgeTone.INFO)
                             StatusBadge(rec.currentnessStatus, BadgeTone.WARNING)
@@ -262,9 +303,21 @@ fun ResearchScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TextButton(onClick = { runCatching { uriHandler.openUri(rec.sourceUrl) } }) {
-                                Icon(Icons.Default.OpenInBrowser, contentDescription = null)
-                                Text(" Open Source")
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                TextButton(onClick = { runCatching { uriHandler.openUri(rec.sourceUrl) } }) {
+                                    Icon(Icons.Default.OpenInBrowser, contentDescription = null)
+                                    Text(" Source")
+                                }
+                                if (activeMatter != null) {
+                                    TextButton(onClick = { onSaveToMatterAuthorities(rec, activeMatter.id) }) {
+                                        Icon(Icons.Default.BookmarkAdd, contentDescription = null)
+                                        Text(" Authority")
+                                    }
+                                }
+                                TextButton(onClick = { onGenerateDraftMemo(rec) }) {
+                                    Icon(Icons.Default.Description, contentDescription = null)
+                                    Text(" Memo")
+                                }
                             }
                             IconButton(onClick = { onDeleteRecord(rec) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete research record")
@@ -284,6 +337,7 @@ fun ResearchScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Confidential matter documents are never uploaded. Only the de-identified query below is used:")
                     Text("Minimised Query: ${report.deidentifiedQuery}", fontWeight = FontWeight.SemiBold)
+                    Text("Scope: $jurisdiction • $sourceProfile • $dateScope", style = MaterialTheme.typography.bodySmall)
                     if (report.detectedEntities.isNotEmpty()) {
                         StatusBadge("Redacted: ${report.detectedEntities.joinToString()}", BadgeTone.WARNING)
                     } else {
@@ -303,6 +357,7 @@ fun ResearchScreen(
                             report.deidentifiedQuery,
                             jurisdiction,
                             sourceProfile,
+                            dateScope,
                             activeMatter?.id
                         )
                         pendingPrivacyReport = null

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -33,6 +35,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -43,6 +46,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +78,7 @@ import com.askdube.ui.theme.PrimaryNavy
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
+    isExpandedWidth: Boolean = false,
     activeMatter: MatterEntity?,
     matters: List<MatterEntity>,
     matterDocuments: List<DocumentEntity>,
@@ -108,8 +113,10 @@ fun ChatScreen(
                 title = activeConversation?.title ?: "AskDube Workspace",
                 subtitle = activeMatter?.name ?: "General Legal Scope",
                 actions = {
-                    IconButton(onClick = { showConversationsSheet = true }) {
-                        Icon(Icons.Default.History, contentDescription = "Conversation history")
+                    if (!isExpandedWidth) {
+                        IconButton(onClick = { showConversationsSheet = true }) {
+                            Icon(Icons.Default.History, contentDescription = "Conversation history")
+                        }
                     }
                     IconButton(onClick = onNewConversation) {
                         Icon(Icons.Default.Add, contentDescription = "New conversation")
@@ -118,176 +125,265 @@ fun ChatScreen(
             )
         }
     ) { innerPadding ->
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .imePadding()
         ) {
-            // Operating Mode & Source Scope Bar
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            if (isExpandedWidth) {
+                Surface(
+                    modifier = Modifier
+                        .width(280.dp)
+                        .fillMaxHeight(),
+                    color = MaterialTheme.colorScheme.surface
                 ) {
-                    OperatingMode.entries.forEach { mode ->
-                        val label = when (mode) {
-                            OperatingMode.LEGAL_RESEARCH -> "Legal Research"
-                            OperatingMode.FORENSIC_INVESTIGATION -> "Forensic Audit"
-                            OperatingMode.LEGAL_DRAFTING -> "Legal Drafting"
-                            OperatingMode.GENERAL_MATTER_ANALYSIS -> "Matter Analysis"
-                        }
-                        FilterChip(
-                            selected = selectedMode == mode,
-                            onClick = { onSelectMode(mode) },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    StatusBadge(
-                        label = if (inferenceStatus.artifactPresentOnDisk) "Local Qwen3-0.6B Ready" else "Local Retrieval Active",
-                        tone = if (inferenceStatus.artifactPresentOnDisk) BadgeTone.SUCCESS else BadgeTone.INFO
-                    )
-                    TextButton(
-                        onClick = { showSourceSelectorSheet = true },
-                        modifier = Modifier.testTag("chat_source_selector_button")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = if (selectedSourceIds.isEmpty()) {
-                                "Sources: All (${matterDocuments.size})"
-                            } else {
-                                "Sources: ${selectedSourceIds.size} selected"
-                            }
-                        )
-                    }
-                }
-            }
-
-            if (isGenerating) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-
-            // Messages List or Empty State
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (messages.isEmpty()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = "AskDube Legal Assistant",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold
+                        Text("Matter Scope", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = activeMatter == null,
+                                onClick = { onSelectMatter(null) },
+                                label = { Text("All") }
                             )
-                            Text(
-                                text = "Select a matter and local documents, or ask a South African legal question. Confidential documents stay on-device.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            val prompts = listOf(
-                                "Analyse the key legal issues in this matter.",
-                                "Extract dates and facts from selected documents.",
-                                "Identify financial amounts and discrepancies.",
-                                "Outline applicable South African authorities."
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                prompts.forEach { p ->
-                                    AssistChip(
-                                        onClick = { composerText = p },
-                                        label = { Text(p) }
-                                    )
-                                }
+                            matters.forEach { m ->
+                                FilterChip(
+                                    selected = activeMatter?.id == m.id,
+                                    onClick = { onSelectMatter(m.id) },
+                                    label = { Text(m.reference) }
+                                )
                             }
                         }
-                    }
-                } else {
-                    items(messages, key = { it.id }) { msg ->
-                        if (msg.isUser) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                Surface(
-                                    color = PrimaryNavy,
-                                    shape = RoundedCornerShape(14.dp)
+                        HorizontalDivider()
+                        Text("Conversations (${conversations.size})", style = MaterialTheme.typography.labelLarge)
+                        conversations.take(10).forEach { conv ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                tonalElevation = if (conv.id == activeConversation?.id) 3.dp else 0.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectConversation(conv.id) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = msg.content,
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.padding(14.dp)
+                                        conv.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    IconButton(onClick = { onDeleteConversation(conv.id) }, modifier = Modifier.size(24.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete conversation", modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
-                        } else {
-                            val citations = remember(msg.citationsJson) { parseCitations(msg.citationsJson) }
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier.fillMaxWidth()
+                        }
+                        HorizontalDivider()
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Matter Sources (${matterDocuments.size})", style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = onClearSources) { Text("Clear") }
+                        }
+                        matterDocuments.forEach { doc ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleSource(doc.id) },
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
+                                Checkbox(checked = doc.id in selectedSourceIds, onCheckedChange = { onToggleSource(doc.id) })
+                                Text(doc.fileName, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                VerticalDivider()
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .imePadding()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OperatingMode.entries.forEach { mode ->
+                            val label = when (mode) {
+                                OperatingMode.LEGAL_RESEARCH -> "Legal Research"
+                                OperatingMode.FORENSIC_INVESTIGATION -> "Forensic Audit"
+                                OperatingMode.LEGAL_DRAFTING -> "Legal Drafting"
+                                OperatingMode.GENERAL_MATTER_ANALYSIS -> "Matter Analysis"
+                            }
+                            FilterChip(
+                                selected = selectedMode == mode,
+                                onClick = { onSelectMode(mode) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusBadge(
+                            label = if (inferenceStatus.cactusNativeLoaded && inferenceStatus.artifactPresentOnDisk) {
+                                "Cactus Qwen3-0.6B Ready"
+                            } else {
+                                "Local FTS4 + SA Rules Engine"
+                            },
+                            tone = if (inferenceStatus.cactusNativeLoaded) BadgeTone.SUCCESS else BadgeTone.INFO
+                        )
+                        TextButton(
+                            onClick = { showSourceSelectorSheet = true },
+                            modifier = Modifier.testTag("chat_source_selector_button")
+                        ) {
+                            Text(
+                                text = if (selectedSourceIds.isEmpty()) {
+                                    "Sources: All (${matterDocuments.size})"
+                                } else {
+                                    "Sources: ${selectedSourceIds.size} selected"
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (isGenerating) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (messages.isEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "AskDube Legal Assistant",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Select a matter and local documents, or ask a South African legal question. Confidential documents stay on-device.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                val prompts = listOf(
+                                    "Analyse the key legal issues in this matter.",
+                                    "Extract dates and facts from selected documents.",
+                                    "Identify financial amounts and discrepancies.",
+                                    "Outline applicable South African authorities."
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                    prompts.forEach { p ->
+                                        AssistChip(
+                                            onClick = { composerText = p },
+                                            label = { Text(p) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(messages, key = { it.id }) { msg ->
+                            if (msg.isUser) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    Surface(
+                                        color = PrimaryNavy,
+                                        shape = RoundedCornerShape(14.dp)
                                     ) {
                                         Text(
-                                            text = msg.executionLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = msg.content,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.padding(14.dp)
                                         )
-                                        TextButton(
-                                            onClick = { clipboard.setText(AnnotatedString(msg.content)) }
-                                        ) {
-                                            Text("Copy")
-                                        }
                                     }
-                                    StructuredLegalText(msg.content)
-
-                                    if (citations.isNotEmpty()) {
-                                        Text(
-                                            text = "Verified Local Citations",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                }
+                            } else {
+                                val citations = remember(msg.citationsJson) { parseCitations(msg.citationsJson) }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            citations.forEach { cit ->
-                                                AssistChip(
-                                                    onClick = { inspectedCitation = cit },
-                                                    leadingIcon = {
-                                                        Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    },
-                                                    label = {
-                                                        Text(
-                                                            "${cit.documentTitle} (p.${cit.pageNumber})",
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                )
+                                            Text(
+                                                text = msg.executionLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(
+                                                onClick = { clipboard.setText(AnnotatedString(msg.content)) }
+                                            ) {
+                                                Text("Copy")
+                                            }
+                                        }
+                                        StructuredLegalText(msg.content)
+
+                                        if (citations.isNotEmpty()) {
+                                            Text(
+                                                text = "Verified Local Citations",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                citations.forEach { cit ->
+                                                    AssistChip(
+                                                        onClick = { inspectedCitation = cit },
+                                                        leadingIcon = {
+                                                            Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        },
+                                                        label = {
+                                                            Text(
+                                                                "${cit.documentTitle} (p.${cit.pageNumber})",
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -296,51 +392,50 @@ fun ChatScreen(
                         }
                     }
                 }
-            }
 
-            // Composer Bar
-            Surface(
-                tonalElevation = 2.dp,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    tonalElevation = 2.dp,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
-                    IconButton(onClick = onNavigateImport) {
-                        Icon(Icons.Default.AttachFile, contentDescription = "Attach or import document")
-                    }
-                    OutlinedTextField(
-                        value = composerText,
-                        onValueChange = { composerText = it },
-                        placeholder = { Text("Ask AskDube...") },
-                        maxLines = 5,
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("chat_composer_input")
-                    )
-                    if (isGenerating) {
-                        IconButton(
-                            onClick = onStopGeneration,
-                            modifier = Modifier.testTag("chat_stop_button")
-                        ) {
-                            Icon(Icons.Default.Stop, contentDescription = "Stop generation", tint = MaterialTheme.colorScheme.error)
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(onClick = onNavigateImport) {
+                            Icon(Icons.Default.AttachFile, contentDescription = "Attach or import document")
                         }
-                    } else {
-                        IconButton(
-                            onClick = {
-                                val textToSend = composerText
-                                composerText = ""
-                                onSendMessage(textToSend)
-                            },
-                            enabled = composerText.isNotBlank(),
-                            modifier = Modifier.testTag("chat_send_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = PrimaryNavy)
+                        OutlinedTextField(
+                            value = composerText,
+                            onValueChange = { composerText = it },
+                            placeholder = { Text("Ask AskDube...") },
+                            maxLines = 5,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chat_composer_input")
+                        )
+                        if (isGenerating) {
+                            IconButton(
+                                onClick = onStopGeneration,
+                                modifier = Modifier.testTag("chat_stop_button")
+                            ) {
+                                Icon(Icons.Default.Stop, contentDescription = "Stop generation", tint = MaterialTheme.colorScheme.error)
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    val textToSend = composerText
+                                    composerText = ""
+                                    onSendMessage(textToSend)
+                                },
+                                enabled = composerText.isNotBlank(),
+                                modifier = Modifier.testTag("chat_send_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = PrimaryNavy)
+                            }
                         }
                     }
                 }
@@ -348,7 +443,6 @@ fun ChatScreen(
         }
     }
 
-    // Source Selector Sheet
     if (showSourceSelectorSheet) {
         ModalBottomSheet(onDismissRequest = { showSourceSelectorSheet = false }) {
             Column(
@@ -392,7 +486,6 @@ fun ChatScreen(
         }
     }
 
-    // Conversation History Sheet
     if (showConversationsSheet) {
         ModalBottomSheet(onDismissRequest = { showConversationsSheet = false }) {
             Column(
@@ -431,7 +524,6 @@ fun ChatScreen(
         }
     }
 
-    // Citation Inspection Sheet
     inspectedCitation?.let { cit ->
         ModalBottomSheet(onDismissRequest = { inspectedCitation = null }) {
             Column(

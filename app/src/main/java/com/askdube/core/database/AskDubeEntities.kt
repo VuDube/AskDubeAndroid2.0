@@ -26,6 +26,10 @@ enum class ReviewDecisionStatus {
     UNREVIEWED, REVIEWED, FLAGGED, REJECTED
 }
 
+enum class SyncJobStatus {
+    PENDING, IN_PROGRESS, SUCCEEDED, FAILED, RETRY_SCHEDULED, CONFLICT, REQUIRES_AUTH, REQUIRES_USER_ACTION
+}
+
 @Entity(tableName = "matters")
 data class MatterEntity(
     @PrimaryKey val id: String,
@@ -88,6 +92,23 @@ data class DocumentEntity(
     val ocrDerived: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long
+)
+
+@Entity(
+    tableName = "document_versions",
+    indices = [Index("documentId"), Index("matterId")]
+)
+data class DocumentVersionEntity(
+    @PrimaryKey val id: String,
+    val documentId: String,
+    val matterId: String?,
+    val versionNumber: Int,
+    val sha256Hash: String,
+    val sizeBytes: Long,
+    val providerSource: String,
+    val providerRevisionId: String = "",
+    val note: String = "",
+    val createdAt: Long
 )
 
 @Entity(
@@ -246,6 +267,59 @@ data class ContradictionEntity(
 )
 
 @Entity(
+    tableName = "legal_authorities",
+    indices = [Index("matterId")]
+)
+data class LegalAuthorityEntity(
+    @PrimaryKey val id: String,
+    val matterId: String?,
+    val citationTitle: String,
+    val authorityType: String,
+    val jurisdiction: String = "Republic of South Africa",
+    val neutralCitationOrActNo: String = "",
+    val courtOrIssuer: String = "",
+    val pinpointSectionOrPara: String = "",
+    val ratioOrRuleSummary: String = "",
+    val bindingStatus: String = "Unverified",
+    val currencyStatus: String = "Currency/status not independently verified.",
+    val checkedAt: Long,
+    val sourceUrl: String = ""
+)
+
+@Entity(
+    tableName = "issue_elements",
+    indices = [Index("matterId")]
+)
+data class IssueElementEntity(
+    @PrimaryKey val id: String,
+    val matterId: String,
+    val issueTitle: String,
+    val legalStandard: String,
+    val onusParty: String = "",
+    val status: String = "Open",
+    val supportingRefs: String = "",
+    val evidentialGapNote: String = "",
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "admissions_denials",
+    indices = [Index("matterId")]
+)
+data class AdmissionsDenialsEntity(
+    @PrimaryKey val id: String,
+    val matterId: String,
+    val classification: String,
+    val partyName: String,
+    val statementText: String,
+    val sourceDocumentTitle: String,
+    val sourceLocator: String,
+    val withoutPrejudiceFlag: Boolean = false,
+    val reviewStatus: String = ReviewDecisionStatus.UNREVIEWED.name,
+    val createdAt: Long
+)
+
+@Entity(
     tableName = "drafts",
     indices = [Index("matterId")]
 )
@@ -300,6 +374,20 @@ data class WorkflowRunEntity(
     val updatedAt: Long
 )
 
+@Entity(
+    tableName = "workflow_steps",
+    indices = [Index("workflowRunId")]
+)
+data class WorkflowStepEntity(
+    @PrimaryKey val id: String,
+    val workflowRunId: String,
+    val stepIndex: Int,
+    val stepName: String,
+    val status: String,
+    val detailNote: String = "",
+    val completedAt: Long
+)
+
 @Entity(tableName = "audit_events")
 data class AuditEventEntity(
     @PrimaryKey val id: String,
@@ -323,4 +411,64 @@ data class CloudProviderEntity(
     val chargingOnlySync: Boolean = false,
     val lastSyncedAt: Long? = null,
     val limitationNote: String = ""
+)
+
+@Entity(
+    tableName = "sync_jobs",
+    indices = [Index("documentId"), Index("providerId")]
+)
+data class SyncJobEntity(
+    @PrimaryKey val id: String,
+    val documentId: String?,
+    val matterId: String?,
+    val providerId: String,
+    val operationType: String,
+    val status: String = SyncJobStatus.PENDING.name,
+    val bytesTransferred: Long = 0L,
+    val totalBytes: Long = 0L,
+    val attemptCount: Int = 0,
+    val opaqueObjectKey: String = "",
+    val errorDetail: String? = null,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Entity(
+    tableName = "sync_conflicts",
+    indices = [Index("documentId")]
+)
+data class SyncConflictEntity(
+    @PrimaryKey val id: String,
+    val documentId: String,
+    val matterId: String?,
+    val providerId: String,
+    val fileName: String,
+    val localSha256: String,
+    val localVersion: Int,
+    val remoteHashOrEtag: String,
+    val remoteModifiedLabel: String,
+    val resolutionStatus: String = "UNRESOLVED",
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "export_artifacts",
+    indices = [Index("matterId")]
+)
+data class ExportArtifactEntity(
+    @PrimaryKey val id: String,
+    val matterId: String?,
+    val title: String,
+    val format: String,
+    val sha256Hash: String,
+    val destinationLabel: String,
+    val createdAt: Long
+)
+
+@Entity(tableName = "passkey_credential_refs")
+data class PasskeyCredentialRefEntity(
+    @PrimaryKey val credentialId: String,
+    val rpId: String,
+    val displayName: String,
+    val registeredAt: Long
 )

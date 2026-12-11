@@ -60,6 +60,12 @@ interface DocumentDao {
     @Query("DELETE FROM documents WHERE matterId = :matterId")
     suspend fun deleteDocumentsForMatter(matterId: String)
 
+    @Query("SELECT * FROM document_versions WHERE documentId = :docId ORDER BY versionNumber DESC")
+    fun observeDocumentVersions(docId: String): Flow<List<DocumentVersionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDocumentVersion(version: DocumentVersionEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChunks(chunks: List<DocumentChunkEntity>)
 
@@ -68,6 +74,9 @@ interface DocumentDao {
 
     @Query("SELECT * FROM document_chunks WHERE documentId = :docId ORDER BY chunkIndex ASC")
     suspend fun getChunksForDocument(docId: String): List<DocumentChunkEntity>
+
+    @Query("SELECT * FROM document_chunks WHERE chunkId = :chunkId LIMIT 1")
+    suspend fun getChunkById(chunkId: String): DocumentChunkEntity?
 
     @Query("SELECT * FROM document_chunks WHERE matterId = :matterId ORDER BY chunkIndex ASC LIMIT :limit")
     suspend fun getChunksForMatter(matterId: String, limit: Int = 50): List<DocumentChunkEntity>
@@ -154,6 +163,33 @@ interface ForensicDao {
 
     @Query("DELETE FROM contradictions WHERE matterId = :matterId")
     suspend fun deleteContradictionsForMatter(matterId: String)
+
+    @Query("SELECT * FROM legal_authorities WHERE matterId = :matterId OR matterId IS NULL ORDER BY checkedAt DESC")
+    fun observeAuthoritiesForMatter(matterId: String): Flow<List<LegalAuthorityEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLegalAuthority(authority: LegalAuthorityEntity)
+
+    @Query("DELETE FROM legal_authorities WHERE matterId = :matterId")
+    suspend fun deleteAuthoritiesForMatter(matterId: String)
+
+    @Query("SELECT * FROM issue_elements WHERE matterId = :matterId ORDER BY createdAt ASC")
+    fun observeIssueElements(matterId: String): Flow<List<IssueElementEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertIssueElement(issue: IssueElementEntity)
+
+    @Query("DELETE FROM issue_elements WHERE matterId = :matterId")
+    suspend fun deleteIssuesForMatter(matterId: String)
+
+    @Query("SELECT * FROM admissions_denials WHERE matterId = :matterId ORDER BY createdAt DESC")
+    fun observeAdmissionsDenials(matterId: String): Flow<List<AdmissionsDenialsEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAdmissionDenial(item: AdmissionsDenialsEntity)
+
+    @Query("DELETE FROM admissions_denials WHERE matterId = :matterId")
+    suspend fun deleteAdmissionsForMatter(matterId: String)
 }
 
 @Dao
@@ -185,7 +221,13 @@ interface DraftingAndResearchDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWorkflowRun(run: WorkflowRunEntity)
 
-    @Query("SELECT * FROM audit_events ORDER BY createdAt DESC LIMIT 200")
+    @Query("SELECT * FROM workflow_steps WHERE workflowRunId = :runId ORDER BY stepIndex ASC")
+    fun observeWorkflowSteps(runId: String): Flow<List<WorkflowStepEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWorkflowStep(step: WorkflowStepEntity)
+
+    @Query("SELECT * FROM audit_events ORDER BY createdAt DESC LIMIT 250")
     fun observeAuditEvents(): Flow<List<AuditEventEntity>>
 
     @Query("SELECT * FROM audit_events WHERE matterId = :matterId ORDER BY createdAt DESC")
@@ -202,4 +244,28 @@ interface DraftingAndResearchDao {
 
     @Update
     suspend fun updateCloudProvider(provider: CloudProviderEntity)
+
+    @Query("SELECT * FROM sync_jobs ORDER BY updatedAt DESC")
+    fun observeSyncJobs(): Flow<List<SyncJobEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncJob(job: SyncJobEntity)
+
+    @Query("SELECT * FROM sync_conflicts WHERE resolutionStatus = 'UNRESOLVED' ORDER BY createdAt DESC")
+    fun observeUnresolvedConflicts(): Flow<List<SyncConflictEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncConflict(conflict: SyncConflictEntity)
+
+    @Query("SELECT * FROM export_artifacts ORDER BY createdAt DESC")
+    fun observeExportArtifacts(): Flow<List<ExportArtifactEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExportArtifact(artifact: ExportArtifactEntity)
+
+    @Query("SELECT * FROM passkey_credential_refs ORDER BY registeredAt DESC")
+    fun observePasskeys(): Flow<List<PasskeyCredentialRefEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPasskeyRef(ref: PasskeyCredentialRefEntity)
 }

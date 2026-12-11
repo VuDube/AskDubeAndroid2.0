@@ -1,0 +1,81 @@
+name: AskDube CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-verify-and-debug-apk:
+    name: Android Unit/Robolectric Tests, Lint & Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Secret leak guard (no committed signing secrets or API tokens)
+        run: |
+          if grep -rnIE --exclude-dir=.git --exclude-dir=.gradle --exclude-dir=docs --exclude-dir=.github "AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY" .; then
+            echo "ERROR: Potential credential or private key detected in tracked files."
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Provision debug keystore if generated base64 exists
+        run: |
+          if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Run JVM & Robolectric test suite
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug --stacktrace
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Compute Debug APK SHA-256
+        run: sha256sum app/build/outputs/apk/debug/app-debug.apk > debug-apk.sha256
+
+      - name: Upload Debug APK & Test Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: askdube-debug-build-${{ github.run_number }}
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            debug-apk.sha256
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+
+  cloudflare-gateway-verify:
+    name: Cloudflare Research Gateway Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Gateway unit & safety tests
+        run: node --test backend/research-gateway/test/gateway.test.mjs

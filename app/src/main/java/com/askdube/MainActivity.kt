@@ -15,7 +15,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +28,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -60,6 +67,7 @@ import com.askdube.ui.theme.PrimaryNavy
 class MainActivity : FragmentActivity() {
     private val viewModel: AskDubeViewModel by viewModels()
 
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -73,10 +81,28 @@ class MainActivity : FragmentActivity() {
             val keystoreStatus by viewModel.keystoreStatus.collectAsStateWithLifecycle()
             val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
             val inferenceStatus by viewModel.inferenceStatus.collectAsStateWithLifecycle()
+            val windowSizeClass = calculateWindowSizeClass(this)
+            val isExpandedWidth = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded
 
             var lockError by remember { mutableStateOf<String?>(null) }
 
-            AskDubeTheme(themeMode = prefs.themeMode) {
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                        Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            AskDubeTheme(
+                themeMode = prefs.themeMode,
+                fontScaleMultiplier = prefs.fontScaleMultiplier
+            ) {
                 when {
                     !prefs.onboardingCompleted -> {
                         OnboardingFlowScreen(
@@ -109,7 +135,11 @@ class MainActivity : FragmentActivity() {
                         )
                     }
                     else -> {
-                        AskDubeAppShell(viewModel = viewModel)
+                        AskDubeAppShell(
+                            activity = this@MainActivity,
+                            viewModel = viewModel,
+                            isExpandedWidth = isExpandedWidth
+                        )
                     }
                 }
             }
@@ -118,7 +148,11 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
+private fun AskDubeAppShell(
+    activity: FragmentActivity,
+    viewModel: AskDubeViewModel,
+    isExpandedWidth: Boolean
+) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -130,6 +164,7 @@ private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
     val matters by viewModel.matters.collectAsStateWithLifecycle()
     val activeMatter by viewModel.activeMatter.collectAsStateWithLifecycle()
     val documents by viewModel.documents.collectAsStateWithLifecycle()
+    val docVersions by viewModel.selectedDocVersions.collectAsStateWithLifecycle()
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val activeConversation by viewModel.activeConversation.collectAsStateWithLifecycle()
     val activeMessages by viewModel.activeMessages.collectAsStateWithLifecycle()
@@ -139,8 +174,13 @@ private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
     val drafts by viewModel.drafts.collectAsStateWithLifecycle()
     val researchRecords by viewModel.researchRecords.collectAsStateWithLifecycle()
     val workflowRuns by viewModel.workflowRuns.collectAsStateWithLifecycle()
+    val workflowSteps by viewModel.selectedWorkflowSteps.collectAsStateWithLifecycle()
     val auditEvents by viewModel.auditEvents.collectAsStateWithLifecycle()
     val cloudProviders by viewModel.cloudProviders.collectAsStateWithLifecycle()
+    val syncJobs by viewModel.syncJobs.collectAsStateWithLifecycle()
+    val unresolvedConflicts by viewModel.unresolvedConflicts.collectAsStateWithLifecycle()
+    val exportArtifacts by viewModel.exportArtifacts.collectAsStateWithLifecycle()
+    val passkeys by viewModel.passkeys.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImportInProgress.collectAsStateWithLifecycle()
     val isSearching by viewModel.isResearchSearching.collectAsStateWithLifecycle()
     val lastResearchWarning by viewModel.lastResearchWarning.collectAsStateWithLifecycle()
@@ -215,8 +255,10 @@ private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
                     }
                 ) {
                     AppNavHost(
+                        activity = activity,
                         navController = navController,
                         viewModel = viewModel,
+                        isExpandedWidth = isExpandedWidth,
                         prefs = prefs,
                         telemetry = telemetry,
                         keystoreStatus = keystoreStatus,
@@ -225,6 +267,7 @@ private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
                         matters = matters,
                         activeMatter = activeMatter,
                         documents = documents,
+                        docVersions = docVersions,
                         conversations = conversations,
                         activeConversation = activeConversation,
                         activeMessages = activeMessages,
@@ -234,8 +277,13 @@ private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
                         drafts = drafts,
                         researchRecords = researchRecords,
                         workflowRuns = workflowRuns,
+                        workflowSteps = workflowSteps,
                         auditEvents = auditEvents,
                         cloudProviders = cloudProviders,
+                        syncJobs = syncJobs,
+                        unresolvedConflicts = unresolvedConflicts,
+                        exportArtifacts = exportArtifacts,
+                        passkeys = passkeys,
                         isImporting = isImporting,
                         isSearching = isSearching,
                         lastResearchWarning = lastResearchWarning,
@@ -245,8 +293,10 @@ private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
                 }
             } else {
                 AppNavHost(
+                    activity = activity,
                     navController = navController,
                     viewModel = viewModel,
+                    isExpandedWidth = isExpandedWidth,
                     prefs = prefs,
                     telemetry = telemetry,
                     keystoreStatus = keystoreStatus,
@@ -255,6 +305,7 @@ private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
                     matters = matters,
                     activeMatter = activeMatter,
                     documents = documents,
+                    docVersions = docVersions,
                     conversations = conversations,
                     activeConversation = activeConversation,
                     activeMessages = activeMessages,
@@ -264,8 +315,13 @@ private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
                     drafts = drafts,
                     researchRecords = researchRecords,
                     workflowRuns = workflowRuns,
+                    workflowSteps = workflowSteps,
                     auditEvents = auditEvents,
                     cloudProviders = cloudProviders,
+                    syncJobs = syncJobs,
+                    unresolvedConflicts = unresolvedConflicts,
+                    exportArtifacts = exportArtifacts,
+                    passkeys = passkeys,
                     isImporting = isImporting,
                     isSearching = isSearching,
                     lastResearchWarning = lastResearchWarning,
@@ -279,8 +335,10 @@ private fun AskDubeAppShell(viewModel: AskDubeViewModel) {
 
 @Composable
 private fun AppNavHost(
+    activity: FragmentActivity,
     navController: androidx.navigation.NavHostController,
     viewModel: AskDubeViewModel,
+    isExpandedWidth: Boolean,
     prefs: com.askdube.core.datastore.UserPreferences,
     telemetry: com.askdube.core.common.DeviceTelemetrySnapshot,
     keystoreStatus: com.askdube.core.security.KeystoreStatus,
@@ -289,6 +347,7 @@ private fun AppNavHost(
     matters: List<com.askdube.core.database.MatterEntity>,
     activeMatter: com.askdube.core.database.MatterEntity?,
     documents: List<com.askdube.core.database.DocumentEntity>,
+    docVersions: List<com.askdube.core.database.DocumentVersionEntity>,
     conversations: List<com.askdube.core.database.ConversationEntity>,
     activeConversation: com.askdube.core.database.ConversationEntity?,
     activeMessages: List<com.askdube.core.database.ChatMessageEntity>,
@@ -298,8 +357,13 @@ private fun AppNavHost(
     drafts: List<com.askdube.core.database.DraftEntity>,
     researchRecords: List<com.askdube.core.database.ResearchRecordEntity>,
     workflowRuns: List<com.askdube.core.database.WorkflowRunEntity>,
+    workflowSteps: List<com.askdube.core.database.WorkflowStepEntity>,
     auditEvents: List<com.askdube.core.database.AuditEventEntity>,
     cloudProviders: List<com.askdube.core.database.CloudProviderEntity>,
+    syncJobs: List<com.askdube.core.database.SyncJobEntity>,
+    unresolvedConflicts: List<com.askdube.core.database.SyncConflictEntity>,
+    exportArtifacts: List<com.askdube.core.database.ExportArtifactEntity>,
+    passkeys: List<com.askdube.core.database.PasskeyCredentialRefEntity>,
     isImporting: Boolean,
     isSearching: Boolean,
     lastResearchWarning: String?,
@@ -340,6 +404,7 @@ private fun AppNavHost(
                 if (activeMatter == null) documents else documents.filter { it.matterId == activeMatter.id }
             }
             ChatScreen(
+                isExpandedWidth = isExpandedWidth,
                 activeMatter = activeMatter,
                 matters = matters,
                 matterDocuments = matterDocs,
@@ -365,9 +430,13 @@ private fun AppNavHost(
         }
 
         composable<AskDubeRoute.Matters> {
+            val detailMatter by viewModel.selectedMatterDetail.collectAsStateWithLifecycle()
             MattersListScreen(
+                isExpandedWidth = isExpandedWidth,
                 matters = matters,
                 activeMatterId = activeMatter?.id,
+                previewMatter = detailMatter ?: activeMatter,
+                onSelectPreviewMatter = { viewModel.openMatterDetail(it) },
                 onOpenMatter = { id ->
                     viewModel.openMatterDetail(id)
                     navController.navigate(AskDubeRoute.MatterDetail(id))
@@ -389,6 +458,9 @@ private fun AppNavHost(
             val detailObligations by viewModel.detailObligations.collectAsStateWithLifecycle()
             val detailFinancials by viewModel.detailFinancials.collectAsStateWithLifecycle()
             val detailContradictions by viewModel.detailContradictions.collectAsStateWithLifecycle()
+            val detailAuthorities by viewModel.detailAuthorities.collectAsStateWithLifecycle()
+            val detailIssues by viewModel.detailIssues.collectAsStateWithLifecycle()
+            val detailAdmissions by viewModel.detailAdmissions.collectAsStateWithLifecycle()
             val detailDrafts by viewModel.detailDrafts.collectAsStateWithLifecycle()
             val detailAudit by viewModel.detailAuditEvents.collectAsStateWithLifecycle()
 
@@ -401,10 +473,14 @@ private fun AppNavHost(
                 obligations = detailObligations,
                 financials = detailFinancials,
                 contradictions = detailContradictions,
+                authorities = detailAuthorities,
+                issues = detailIssues,
+                admissions = detailAdmissions,
                 drafts = detailDrafts,
                 auditEvents = detailAudit,
                 onBack = { navController.popBackStack() },
                 onSetActiveMatter = viewModel::setActiveMatter,
+                onEditMatter = viewModel::editMatter,
                 onArchiveMatter = { id -> viewModel.updateMatterStatus(id, MatterStatus.ARCHIVED) },
                 onDeleteMatter = viewModel::deleteMatterCompletely,
                 onRunAudit = { id, docIds ->
@@ -415,20 +491,33 @@ private fun AppNavHost(
                 onUpdateChronologyReview = viewModel::updateChronologyReview,
                 onUpdateContradictionReview = viewModel::updateContradictionReview,
                 onAddFinancialEntry = viewModel::addFinancialEntry,
-                onToggleFinancialReconciled = viewModel::toggleFinancialReconciled
+                onToggleFinancialReconciled = viewModel::toggleFinancialReconciled,
+                onAddIssueElement = viewModel::addIssueElement,
+                onToggleIssueStatus = viewModel::toggleIssueStatus,
+                onAddLegalAuthority = viewModel::addLegalAuthority,
+                onUpdateAdmissionReview = viewModel::updateAdmissionReview
             )
         }
 
         composable<AskDubeRoute.Library> {
             LibraryScreen(
+                isExpandedWidth = isExpandedWidth,
                 matters = matters,
                 activeMatterId = activeMatter?.id,
                 documents = documents,
+                selectedDocVersions = docVersions,
+                cloudProviders = cloudProviders,
+                syncJobs = syncJobs,
+                unresolvedConflicts = unresolvedConflicts,
                 isImporting = isImporting,
+                onSelectDocForDetail = viewModel::selectDocumentForDetail,
                 onImportUris = viewModel::importDocuments,
                 onImportPastedText = viewModel::importPastedText,
+                onSaveOcrTranscription = viewModel::saveOcrTranscription,
                 onTogglePinOffline = viewModel::toggleOfflinePin,
                 onVerifyIntegrity = viewModel::verifyDocumentIntegrity,
+                onQueueCloudUpload = viewModel::queueCloudUpload,
+                onResolveSyncConflict = viewModel::resolveSyncConflict,
                 onDeleteLocalCache = viewModel::deleteLocalDocumentCache,
                 onDeleteRecord = viewModel::deleteDocumentRecord,
                 onOpenCloudConnections = { navController.navigate(AskDubeRoute.CloudConnections) }
@@ -473,12 +562,18 @@ private fun AppNavHost(
                 activeMatter = activeMatter,
                 onlineResearchEnabled = prefs.onlineResearchEnabled,
                 offlineOnlyMode = prefs.offlineOnlyMode,
+                gatewayUrl = prefs.researchGatewayUrl,
                 isSearching = isSearching,
                 lastWarning = lastResearchWarning,
                 records = researchRecords,
                 onBack = { navController.popBackStack() },
                 onInspectPrivacy = viewModel::inspectResearchPrivacy,
                 onExecuteSearch = viewModel::runResearchSearch,
+                onSaveToMatterAuthorities = viewModel::saveResearchRecordToMatterAuthorities,
+                onGenerateDraftMemo = { rec ->
+                    viewModel.createDraftFromResearchRecord(rec, activeMatter)
+                    navController.navigate(AskDubeRoute.Drafting)
+                },
                 onDeleteRecord = viewModel::deleteResearchRecord
             )
         }
@@ -509,13 +604,17 @@ private fun AppNavHost(
                 onSaveDraft = viewModel::updateDraftBody,
                 onApproveDraft = viewModel::approveDraft,
                 onDeleteDraft = viewModel::deleteDraft,
-                onExportDraft = viewModel::exportTextToUri
+                onExportFormatted = { uri, title, body, fmt, m ->
+                    viewModel.exportContentWithFormat(uri, title, body, fmt, m)
+                }
             )
         }
 
         composable<AskDubeRoute.Workflows> {
             WorkflowsScreen(
                 workflowRuns = workflowRuns,
+                selectedWorkflowSteps = workflowSteps,
+                onSelectWorkflowRun = viewModel::selectWorkflowRun,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -527,18 +626,26 @@ private fun AppNavHost(
                 documents = documents,
                 drafts = drafts,
                 auditEvents = auditEvents,
+                exportArtifacts = exportArtifacts,
                 onBack = { navController.popBackStack() },
-                onExportReport = viewModel::exportTextToUri
+                onExportFormatted = { uri, title, body, fmt ->
+                    viewModel.exportContentWithFormat(uri, title, body, fmt, activeMatter)
+                }
             )
         }
 
         composable<AskDubeRoute.CloudConnections> {
             CloudConnectionsScreen(
                 providers = cloudProviders,
+                syncJobs = syncJobs,
+                unresolvedConflicts = unresolvedConflicts,
                 onBack = { navController.popBackStack() },
-                onConfigureS3 = viewModel::configureS3Provider,
+                onConfigureS3 = viewModel::configureS3Full,
+                onVerifyS3 = viewModel::verifyS3Connection,
+                onConfigureOAuth = viewModel::configureOAuthClientId,
                 onDisconnect = viewModel::disconnectCloudProvider,
-                onToggleWifiOnly = viewModel::toggleProviderWifiOnly
+                onToggleWifiOnly = viewModel::toggleProviderWifiOnly,
+                onResolveConflict = viewModel::resolveSyncConflict
             )
         }
 
@@ -547,6 +654,9 @@ private fun AppNavHost(
                 inferenceStatus = inferenceStatus,
                 telemetry = telemetry,
                 onBack = { navController.popBackStack() },
+                onDownloadModel = viewModel::startModelDownload,
+                onPauseDownload = viewModel::pauseModelDownload,
+                onInitialiseModel = viewModel::initialiseLocalModel,
                 onUnloadModel = viewModel::unloadLocalModel,
                 onRemoveModel = viewModel::removeLocalModel
             )
@@ -557,13 +667,21 @@ private fun AppNavHost(
                 preferences = prefs,
                 keystoreStatus = keystoreStatus,
                 biometricCapability = biometricCapability,
+                passkeys = passkeys,
+                auditEvents = auditEvents,
                 onBack = { navController.popBackStack() },
                 onToggleBiometric = viewModel::setBiometricLockEnabled,
+                onSelectLockTimeout = viewModel::setLockTimeoutMinutes,
+                onRegisterPasskey = { viewModel.registerPasskey(activity) },
+                onAuthenticatePasskey = { viewModel.authenticatePasskey(activity) },
                 onToggleOnlineResearch = viewModel::setOnlineResearchEnabled,
                 onToggleOfflineMode = viewModel::setOfflineOnlyMode,
+                onUpdateGatewayUrl = viewModel::setResearchGatewayUrl,
                 onSelectTheme = viewModel::setThemeMode,
                 onToggleReducedMotion = viewModel::setReducedMotion,
-                onToggleHaptics = viewModel::setHapticFeedback
+                onToggleHaptics = viewModel::setHapticFeedback,
+                onChangeFontScale = viewModel::setFontScaleMultiplier,
+                onSelectPreferredExportFormat = viewModel::setPreferredExportFormat
             )
         }
 

@@ -1,16 +1,42 @@
 package com.askdube.core.drafting
 
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import com.askdube.core.database.DraftEntity
 import com.askdube.core.database.MatterEntity
+import com.askdube.core.security.KeystoreCryptoManager
+import java.io.ByteArrayOutputStream
 import java.io.OutputStreamWriter
+
+enum class ExportFormat(
+    val displayName: String,
+    val extension: String,
+    val mimeType: String
+) {
+    PDF("PDF Document (.pdf)", "pdf", "application/pdf"),
+    MARKDOWN("Markdown (.md)", "md", "text/markdown"),
+    TXT("Plain Text (.txt)", "txt", "text/plain"),
+    HTML("Web Report (.html)", "html", "text/html"),
+    RTF("Rich Text (.rtf)", "rtf", "application/rtf"),
+    CSV("Schedule Table (.csv)", "csv", "text/csv")
+}
+
+data class ExportResult(
+    val bytes: ByteArray,
+    val sha256Hash: String,
+    val format: ExportFormat
+)
 
 data class LegalTemplateDescriptor(
     val id: String,
     val title: String,
     val category: String,
     val description: String,
+    val isSeedUnverified: Boolean = false,
     val bodySkeleton: String
 )
 
@@ -23,10 +49,11 @@ data class DraftQaReport(
 
 object LegalTemplateCatalog {
     val templates: List<LegalTemplateDescriptor> = listOf(
+        // 1. Research & Opinion
         LegalTemplateDescriptor(
             id = "research_memo",
             title = "South African Legal Research Memorandum",
-            category = "Research & Opinion",
+            category = "1. Research & Opinion",
             description = "Structured memorandum separating verified facts, primary legislation, case law, and limitations.",
             bodySkeleton = """
                 # LEGAL RESEARCH MEMORANDUM
@@ -58,9 +85,48 @@ object LegalTemplateCatalog {
             """.trimIndent()
         ),
         LegalTemplateDescriptor(
+            id = "heads_of_argument",
+            title = "Heads of Argument (High Court / Magistrates' Court)",
+            category = "1. Research & Opinion",
+            description = "Structured heads with introduction, issues, material facts, submissions, and list of authorities.",
+            bodySkeleton = """
+                IN THE [HIGH COURT OF SOUTH AFRICA / MAGISTRATES' COURT]
+                [DIVISION]: [INSERT DIVISION]
+                CASE NO: [INSERT CASE NUMBER]
+
+                In the matter between:
+                [INSERT PARTY 1] (Applicant / Appellant / Plaintiff)
+                and
+                [INSERT PARTY 2] (Respondent / Defendant)
+
+                # HEADS OF ARGUMENT
+                **DRAFT — FOR COUNSEL REVIEW ONLY**
+
+                ## A. INTRODUCTION & NATURE OF APPLICATION
+                1. [SUMMARISE PROCEDURAL POSTURE AND RELIEF SOUGHT].
+
+                ## B. ISSUES TO BE DETERMINED
+                2. [ENUMERATE DISPUTED LEGAL AND FACTUAL ISSUES].
+
+                ## C. COMMON CAUSE & MATERIAL FACTS
+                3. [CITE RECORD PAGE AND PARAGRAPH NUMBERS].
+
+                ## D. LEGAL SUBMISSIONS
+                4. [STATE STATUTORY FRAMEWORK AND BINDING PRECEDENT].
+
+                ## E. COSTS & ORDER SOUGHT
+                5. [SPECIFY COSTS SCALE AND DRAFT ORDER].
+
+                ## LIST OF AUTHORITIES
+                - [INSERT VERIFIED LEGISLATION & JUDGMENTS]
+            """.trimIndent()
+        ),
+
+        // 2. Civil & Motion Litigation
+        LegalTemplateDescriptor(
             id = "founding_affidavit",
             title = "Founding Affidavit (High Court / Magistrates' Court)",
-            category = "Civil & Motion Litigation",
+            category = "2. Motion Litigation",
             description = "South African motion affidavit skeleton with jurisdiction, locus standi, facts, and prayer.",
             bodySkeleton = """
                 IN THE [HIGH COURT OF SOUTH AFRICA / MAGISTRATES' COURT]
@@ -87,16 +153,82 @@ object LegalTemplateCatalog {
                 ______________________________
                 DEPONENT
 
-                Signed and sworn to before me at [PLACE] on this [DAY] day of [MONTH] [YEAR], the deponent having acknowledged that he/she knows and understands the contents of this affidavit.
-
+                Signed and sworn to before me at [PLACE] on this [DAY] day of [MONTH] [YEAR].
                 ______________________________
                 COMMISSIONER OF OATHS
             """.trimIndent()
         ),
         LegalTemplateDescriptor(
+            id = "answering_affidavit",
+            title = "Answering Affidavit (Uniform Rule 6 / Rule 55)",
+            category = "2. Motion Litigation",
+            description = "Opposing affidavit responding ad seriatim with points in limine and Plascon-Evans factual disputes.",
+            bodySkeleton = """
+                IN THE [HIGH COURT OF SOUTH AFRICA / MAGISTRATES' COURT]
+                CASE NO: [INSERT CASE NUMBER]
+
+                # ANSWERING AFFIDAVIT
+
+                I, [INSERT DEPONENT NAME], state under oath:
+                1. **POINTS IN LIMINE:** [SPECIFY JURISDICTION, NON-JOINDER, URGENCY, OR PRESCRIPTION OBJECTIONS].
+                2. **FACTUAL OVERVIEW:** [SET OUT RESPONDENT VERSION].
+                3. **AD SERIATIM RESPONSE TO FOUNDING AFFIDAVIT:**
+                   - Ad paragraph 1-3: [ADMIT / DENY / NOTE].
+                   - Ad paragraph [INSERT RANGE]: [RESPOND SPECIFICALLY TO EACH ALLEGATION].
+                4. **CONCLUSION:** Praying that the application be dismissed with costs.
+            """.trimIndent()
+        ),
+        LegalTemplateDescriptor(
+            id = "notice_of_motion",
+            title = "Notice of Motion (Long Form)",
+            category = "2. Motion Litigation",
+            description = "High Court Rule 6(5) Notice of Motion inviting notice of intention to oppose and answering affidavits.",
+            bodySkeleton = """
+                IN THE [HIGH COURT OF SOUTH AFRICA / MAGISTRATES' COURT]
+                CASE NO: [INSERT CASE NUMBER]
+
+                # NOTICE OF MOTION
+
+                TAKE NOTICE that [INSERT APPLICANT] intends to make application to this Court for an Order in the following terms:
+                1. [PRAYER 1];
+                2. [PRAYER 2 — COSTS];
+                3. Further and/or alternative relief.
+
+                TAKE FURTHER NOTICE that if you intend opposing this application you are required:
+                (a) to notify the Applicant's attorneys in writing within [5 / 10] court days of service hereof; and
+                (b) within [15] court days after delivering notice of intention to oppose, to file your answering affidavit(s).
+
+                DATED at [PLACE] on [DATE].
+                [INSERT ATTORNEYS ADDRESS & RULE 4A EMAIL]
+            """.trimIndent()
+        ),
+        LegalTemplateDescriptor(
+            id = "particulars_of_claim",
+            title = "Particulars of Claim (Action Proceedings)",
+            category = "2. Motion Litigation",
+            description = "Rule 18 compliant Particulars of Claim pleading parties, jurisdiction, agreement/delict, breach, and prayer.",
+            bodySkeleton = """
+                IN THE [HIGH COURT OF SOUTH AFRICA / MAGISTRATES' COURT]
+                CASE NO: [INSERT CASE NUMBER]
+
+                # PARTICULARS OF CLAIM
+
+                1. **THE PLAINTIFF:** [FULL CITATION & ADDRESS].
+                2. **THE DEFENDANT:** [FULL CITATION & SERVICE ADDRESS].
+                3. **JURISDICTION:** This Honourable Court has jurisdiction in that [STATE WHOLE CAUSE OF ACTION / DOMICILE].
+                4. **MATERIAL FACTS / AGREEMENT:** [PLEAD CONTRACT ANNEXURE / DELICTUAL ELEMENTS].
+                5. **BREACH & QUANTUM:** [PLEAD BREACH, COMPUTATION OF R AMOUNT, AND INTEREST].
+                6. **DEMAND & PRESCRIPTION:** [CONFIRM DEMAND].
+
+                WHEREFORE Plaintiff claims payment of R [AMOUNT], mora interest a tempore morae, and costs.
+            """.trimIndent()
+        ),
+
+        // 3. Civil Pre-Action & Plea
+        LegalTemplateDescriptor(
             id = "letter_of_demand",
             title = "Letter of Demand (Statutory / Contractual)",
-            category = "Civil Litigation",
+            category = "3. Civil Pre-Action",
             description = "Formal demand setting out breach, quantum, and notice period (check NCA s129 / Prescription Act where applicable).",
             bodySkeleton = """
                 # LETTER OF DEMAND
@@ -121,38 +253,164 @@ object LegalTemplateCatalog {
             """.trimIndent()
         ),
         LegalTemplateDescriptor(
+            id = "special_plea_prescription",
+            title = "Special Plea of Prescription (Act 68 of 1969)",
+            category = "3. Civil Pre-Action",
+            description = "Special plea raising extinctive prescription under sections 11 and 12 of the Prescription Act 68 of 1969.",
+            bodySkeleton = """
+                IN THE [HIGH COURT OF SOUTH AFRICA / MAGISTRATES' COURT]
+                CASE NO: [INSERT CASE NUMBER]
+
+                # DEFENDANT'S SPECIAL PLEA OF PRESCRIPTION
+
+                1. In terms of section 11(d) of the Prescription Act 68 of 1969, the debt alleged by Plaintiff prescribes after three years from the date it became due.
+                2. The debt became due and Plaintiff had knowledge of the debtor and facts on [INSERT EARLIER DATE].
+                3. Summons was served only on [INSERT SERVICE DATE], more than three years thereafter, without interruption under s14 or s15.
+                WHEREFORE Defendant prays that Plaintiff's claim be dismissed with costs.
+            """.trimIndent()
+        ),
+
+        // 4. Criminal Litigation
+        LegalTemplateDescriptor(
             id = "criminal_bail_heads",
             title = "Bail Application Submissions (CPA s60)",
-            category = "Criminal Litigation",
+            category = "4. Criminal Litigation",
             description = "Structured submissions under section 60 of the Criminal Procedure Act 51 of 1977 (verify Schedule 5/6 applicability).",
             bodySkeleton = """
                 IN THE [MAGISTRATES' COURT / REGIONAL COURT] FOR THE DISTRICT OF [INSERT DISTRICT]
                 CASE NO: [INSERT CASE NUMBER]
 
-                THE STATE
-                vs
-                [INSERT ACCUSED FULL NAME]
+                THE STATE vs [INSERT ACCUSED FULL NAME]
 
                 # SUBMISSIONS IN SUPPORT OF BAIL (ACT 51 OF 1977)
                 **DRAFT — NOT APPROVED FOR FILING**
 
-                1. **CHARGE & SCHEDULE:** The Accused is charged with [INSERT CHARGE]. Verify whether Schedule 1, 5, or 6 of the Criminal Procedure Act 51 of 1977 applies.
-                2. **PERSONAL CIRCUMSTANCES:** [INSERT FIXED ADDRESS, DEPENDANTS, EMPLOYMENT, AND SURRENDERED TRAVEL DOCUMENTS IF ANY].
+                1. **CHARGE & SCHEDULE:** Accused is charged with [INSERT CHARGE]. Verify Schedule 1, 5, or 6 of Act 51 of 1977 (onus check).
+                2. **PERSONAL CIRCUMSTANCES:** [FIXED ADDRESS, DEPENDANTS, EMPLOYMENT, PASSPORT STATUS].
                 3. **SECTION 60(4) FACTORS:**
-                   - Likelihood of endangering public safety: [ADDRESS FACTS].
-                   - Likelihood of evading trial: [ADDRESS FACTS].
-                   - Likelihood of interfering with witnesses or evidence: [ADDRESS FACTS].
-                4. **PROPOSED BAIL CONDITIONS:** [INSERT PROPOSED REPORTING / NON-CONTACT / AMOUNT CONDITIONS].
+                   - Public safety risk: [FACTS]
+                   - Flight risk: [FACTS]
+                   - Witness interference risk: [FACTS]
+                   - Undermine criminal justice system / exceptional circumstances (if Sch 6): [FACTS]
+                4. **PROPOSED BAIL CONDITIONS:** [REPORTING / NON-CONTACT / BAIL AMOUNT IN ZAR].
             """.trimIndent()
         ),
         LegalTemplateDescriptor(
-            id = "service_level_agreement",
-            title = "Service Level Agreement (Seed Template — Unverified)",
-            category = "Commercial & Corporate (Legacy Seed)",
-            description = "Migrated commercial template scaffold; requires practitioner legal review for POPIA, CPA, and client-specific terms.",
+            id = "s174_discharge_application",
+            title = "Application for Discharge (CPA s174)",
+            category = "4. Criminal Litigation",
+            description = "Application at close of the State's case where there is no prima facie evidence upon which a reasonable court might convict.",
             bodySkeleton = """
+                IN THE [COURT] — CASE NO: [INSERT CASE NUMBER]
+                # APPLICATION IN TERMS OF SECTION 174 OF ACT 51 OF 1977
+
+                1. **LEGAL TEST:** Whether at the close of the State's case there is evidence upon which a reasonable court acting carefully might convict (*S v Lubaxa* 2001 (2) SACR 703 (SCA) — VERIFY CITATION).
+                2. **ELEMENTS NOT PROVED BY STATE:** [SPECIFY ELEMENT(S) AND TRANSCRIPT REFERENCES].
+                3. **SUBMISSION:** Accused is entitled to discharge without being placed on defence (Constitution s35(3)(h)).
+            """.trimIndent()
+        ),
+        LegalTemplateDescriptor(
+            id = "notice_of_appeal_criminal",
+            title = "Notice of Application for Leave to Appeal (CPA s309B / s316)",
+            category = "4. Criminal Litigation",
+            description = "Notice setting out grounds of appeal against conviction and/or sentence within statutory time limits.",
+            bodySkeleton = """
+                IN THE [COURT] — CASE NO: [INSERT CASE NUMBER]
+                # APPLICATION FOR LEAVE TO APPEAL (ACT 51 OF 1977)
+
+                1. **CONVICTION GROUNDS:** The learned Magistrate / Judge erred in fact and law by [SPECIFY MISDIRECTIONS].
+                2. **SENTENCE GROUNDS:** The sentence induces a sense of shock / over-emphasises deterrence relative to triad factors (*S v Zinn* — VERIFY CITATION).
+                3. **TEST:** Reasonable prospect that another court would come to a different conclusion.
+            """.trimIndent()
+        ),
+
+        // 5. Evidence & Forensics
+        LegalTemplateDescriptor(
+            id = "forensic_audit_report",
+            title = "Forensic Evidence & Contradiction Dossier",
+            category = "5. Evidence & Forensics",
+            description = "Structured report compiling chronology, ZAR reconciliation, admissions/denials, and cross-document discrepancies.",
+            bodySkeleton = """
+                # FORENSIC LITIGATION AUDIT REPORT
+                **Matter:** [INSERT MATTER NAME AND REFERENCE]
+                **Status:** DRAFT — PRACTITIONER VERIFICATION REQUIRED
+
+                ## 1. SOURCE INVENTORY & HASH PROVENANCE
+                [LIST DOCUMENT TITLES, PAGES, OCR STATUS, AND SHA-256 DIGESTS]
+
+                ## 2. VERIFIED CHRONOLOGY
+                [DATE | EVENT | SOURCE LOCATOR | REVIEW STATUS]
+
+                ## 3. ZAR FINANCIAL SCHEDULE
+                [DATE | DESCRIPTION | DEBIT/CREDIT (ZAR) | RECONCILIATION STATUS]
+
+                ## 4. ADMISSIONS, DENIALS & PRIVILEGE FLAGS
+                [CLASSIFICATION | STATEMENT | WITHOUT PREJUDICE FLAG | SOURCE]
+
+                ## 5. CONTRADICTIONS & EVIDENTIAL GAPS
+                [PROPOSITION A | PROPOSITION B | ALTERNATIVE EXPLANATION]
+            """.trimIndent()
+        ),
+        LegalTemplateDescriptor(
+            id = "chronology_schedule",
+            title = "Trial Chronology & Discovery Index",
+            category = "5. Evidence & Forensics",
+            description = "Rule 35 discovery & trial bundle chronology index.",
+            bodySkeleton = """
+                # MATTER CHRONOLOGY & BUNDLE INDEX
+                **Matter:** [INSERT MATTER NAME AND REFERENCE]
+
+                | Item | Date | Event / Document Description | Bundle Page | Provenance |
+                |---|---|---|---|---|
+                | 1 | [YYYY-MM-DD] | [DESCRIPTION] | [PAGE] | [SOURCE FILE] |
+            """.trimIndent()
+        ),
+
+        // 6. Family & Estates (Seed)
+        LegalTemplateDescriptor(
+            id = "rule_43_application",
+            title = "Rule 43 Interim Relief Application (Seed — Unverified)",
+            category = "6. Family Law (Seed)",
+            description = "Interim maintenance, care/contact, and contribution towards costs pending divorce; practitioner must adapt to Rule 43(2) limits.",
+            isSeedUnverified = true,
+            bodySkeleton = """
+                UNVERIFIED SEED TEMPLATE — PRACTITIONER REVIEW REQUIRED
+                IN THE HIGH COURT OF SOUTH AFRICA — CASE NO: [INSERT CASE NUMBER]
+                # RULE 43 STATEMENT
+                1. **MARRIAGE & PENDING ACTION:** [INSERT DETAILS].
+                2. **MINOR CHILDREN:** [INSERT CARE, CONTACT & MAINTENANCE REQUIREMENTS].
+                3. **FINANCIAL SUMMARY (ZAR):** [INCOME VS REASONABLE EXPENSES SCHEDULE].
+                4. **INTERIM RELIEF SOUGHT:** [PRAYERS].
+            """.trimIndent()
+        ),
+
+        // 7. Labour Law (Seed)
+        LegalTemplateDescriptor(
+            id = "ccma_statement_of_case",
+            title = "Labour Court / CCMA Statement of Case (Seed — Unverified)",
+            category = "7. Labour Law (Seed)",
+            description = "Unfair dismissal / unfair labour practice statement scaffold under the Labour Relations Act 66 of 1995.",
+            isSeedUnverified = true,
+            bodySkeleton = """
+                UNVERIFIED SEED TEMPLATE — PRACTITIONER REVIEW REQUIRED
+                # STATEMENT OF CASE (LABOUR RELATIONS ACT 66 OF 1995)
+                1. **PARTIES & JURISDICTION:** [CCMA / BARGAINING COUNCIL / LABOUR COURT REFERENCE].
+                2. **EMPLOYMENT & DISMISSAL TIMELINE:** [COMMENCEMENT, REMUNERATION (ZAR), DISMISSAL DATE, 30-DAY REFERRAL CHECK].
+                3. **SUBSTANTIVE & PROCEDURAL FAIRNESS:** [GROUNDS UNDER SCHEDULE 8 CODE OF GOOD PRACTICE].
+                4. **RELIEF:** Reinstatement / Re-employment / Compensation.
+            """.trimIndent()
+        ),
+
+        // 8. Commercial & Corporate (Seed)
+        LegalTemplateDescriptor(
+            id = "service_level_agreement",
+            title = "Service Level Agreement (Seed — Unverified)",
+            category = "8. Commercial & Corporate (Seed)",
+            description = "Migrated commercial template scaffold; requires practitioner legal review for POPIA, CPA, and client-specific terms.",
+            isSeedUnverified = true,
+            bodySkeleton = """
+                UNVERIFIED SEED TEMPLATE — PRACTITIONER REVIEW REQUIRED
                 # SERVICE LEVEL AGREEMENT
-                **TEMPLATE SCAFFOLD — PRACTITIONER REVIEW REQUIRED**
 
                 Entered into between:
                 1. [INSERT SERVICE PROVIDER NAME AND REGISTRATION NUMBER] ("Provider")
@@ -173,6 +431,72 @@ object LegalTemplateCatalog {
                 ## 5. BREACH, TERMINATION & DISPUTE RESOLUTION
                 [INSERT NOTICE PERIODS, ARBITRATION/COURT JURISDICTION]
             """.trimIndent()
+        ),
+
+        // 9. Property & Lease (Seed)
+        LegalTemplateDescriptor(
+            id = "commercial_lease_notice",
+            title = "Notice of Breach & Cancellation of Lease (Seed — Unverified)",
+            category = "9. Property & Lease (Seed)",
+            description = "Lease breach demand checking lex commissoria, PIE Act applicability (if residential), and CPA s14 fixed-term rules.",
+            isSeedUnverified = true,
+            bodySkeleton = """
+                UNVERIFIED SEED TEMPLATE — PRACTITIONER REVIEW REQUIRED
+                # NOTICE OF BREACH OF LEASE AGREEMENT
+                Date: [INSERT DATE]
+                1. **PREMISES & LEASE:** [ADDRESS AND DATE OF LEASE].
+                2. **ARREARS / BREACH:** Arrear rental of R [AMOUNT] due on [DATE].
+                3. **REMEDY PERIOD:** Remedy within [20 BUSINESS DAYS IF CPA APPLIES / CONTRACT PERIOD] days failing which Landlord reserves cancellation and eviction rights (check PIE Act 19 of 1998 if residential).
+            """.trimIndent()
+        ),
+
+        // 10. Privacy & Compliance (Seed)
+        LegalTemplateDescriptor(
+            id = "popia_operator_addendum",
+            title = "POPIA Section 21 Operator Data Processing Addendum (Seed — Unverified)",
+            category = "10. Privacy & Compliance (Seed)",
+            description = "POPIA Act 4 of 2013 s19-s22 operator safeguards addendum.",
+            isSeedUnverified = true,
+            bodySkeleton = """
+                UNVERIFIED SEED TEMPLATE — PRACTITIONER REVIEW REQUIRED
+                # POPIA OPERATOR PROCESSING ADDENDUM (ACT 4 OF 2013)
+                1. **AUTHORISATION (s20):** Operator processes personal information solely on Responsible Party's documented instructions.
+                2. **SECURITY SAFEGUARDS (s19):** Technical & organisational measures to prevent unlawful access or loss.
+                3. **SECURITY COMPROMISE NOTIFICATION (s22):** Immediate notification upon reasonable grounds to believe compromise occurred.
+            """.trimIndent()
+        ),
+
+        // 11. Insolvency & Credit (Seed)
+        LegalTemplateDescriptor(
+            id = "nca_s129_notice",
+            title = "National Credit Act s129(1)(a) Default Notice (Seed — Unverified)",
+            category = "11. Credit & Insolvency (Seed)",
+            description = "Statutory s129(1) notice drawing default to consumer's attention prior to debt enforcement.",
+            isSeedUnverified = true,
+            bodySkeleton = """
+                UNVERIFIED SEED TEMPLATE — PRACTITIONER REVIEW REQUIRED
+                # NOTICE IN TERMS OF SECTION 129(1)(a) OF THE NATIONAL CREDIT ACT 34 OF 2005
+                1. **CREDIT AGREEMENT & ARREARS:** Account [REF], arrears R [AMOUNT].
+                2. **RIGHTS OF CONSUMER:** Right to refer agreement to a debt counsellor, alternative dispute resolution agent, consumer court, or ombud with jurisdiction within 10 business days.
+                3. **CONSEQUENCES:** Legal enforcement may follow if not resolved within statutory period.
+            """.trimIndent()
+        ),
+
+        // 12. Costs & Taxation
+        LegalTemplateDescriptor(
+            id = "bill_of_costs_cover",
+            title = "Bill of Costs Cover & Tariff Summary (Rule 70)",
+            category = "12. Costs & Taxation",
+            description = "Uniform Rule 70 / Magistrates' Court Rule 33 Party-and-Party or Attorney-and-Client bill cover sheet.",
+            bodySkeleton = """
+                IN THE [COURT] — CASE NO: [INSERT CASE NUMBER]
+                # PARTY-AND-PARTY BILL OF COSTS (SCALE [A/B/C])
+                - Costs Order Date: [INSERT ORDER DATE]
+                - Summary of Fees (ZAR): R [FEES]
+                - Summary of Disbursements (ZAR): R [DISBURSEMENTS]
+                - VAT (if registered vendor): R [VAT]
+                - Total Claimed: R [TOTAL]
+            """.trimIndent()
         )
     )
 
@@ -184,6 +508,7 @@ object LegalTemplateCatalog {
                 .replace("[INSERT MATTER REFERENCE]", matter.reference)
             if (matter.courtOrForum.isNotBlank()) {
                 text = text.replace("[HIGH COURT OF SOUTH AFRICA / MAGISTRATES' COURT]", matter.courtOrForum)
+                text = text.replace("[COURT]", matter.courtOrForum)
             }
             if (matter.caseNumber.isNotBlank()) {
                 text = text.replace("[INSERT CASE NUMBER]", matter.caseNumber)
@@ -199,7 +524,9 @@ object DraftQaAnalyzer {
         val missingCourt = draft.forumOrCourt.isBlank() &&
             (draft.documentType.contains("Affidavit", true) ||
                 draft.documentType.contains("Pleading", true) ||
-                draft.documentType.contains("Bail", true))
+                draft.documentType.contains("Bail", true) ||
+                draft.documentType.contains("Heads", true) ||
+                draft.documentType.contains("Motion", true))
 
         val warnings = mutableListOf<String>()
         if (placeholders > 0) warnings.add("$placeholders unresolved placeholder(s) remaining in draft body.")
@@ -210,6 +537,9 @@ object DraftQaAnalyzer {
         if (draft.bodyMarkdown.contains("VERIFY", ignoreCase = true)) {
             warnings.add("Draft contains explicit [VERIFY] legal citation markers.")
         }
+        if (draft.bodyMarkdown.contains("UNVERIFIED SEED TEMPLATE", ignoreCase = true)) {
+            warnings.add("Draft derives from an unverified legacy seed template; practitioner legal verification required.")
+        }
 
         return DraftQaReport(
             placeholderCount = placeholders,
@@ -219,11 +549,246 @@ object DraftQaAnalyzer {
         )
     }
 
-    fun exportToUri(context: Context, uri: Uri, content: String): Result<Unit> = runCatching {
-        context.contentResolver.openOutputStream(uri)?.use { out ->
-            OutputStreamWriter(out, Charsets.UTF_8).use { writer ->
-                writer.write(content)
+    fun renderExportBytes(
+        title: String,
+        body: String,
+        format: ExportFormat,
+        matter: MatterEntity? = null
+    ): ExportResult {
+        val header = buildString {
+            appendLine(title)
+            if (matter != null) {
+                appendLine("Matter: ${matter.name} (${matter.reference}) | ${matter.jurisdiction}")
             }
+            appendLine("Generated by AskDube — Practitioner Review Required")
+            appendLine("=".repeat(60))
+            appendLine()
+        }
+        val bytes = when (format) {
+            ExportFormat.MARKDOWN -> (body).toByteArray(Charsets.UTF_8)
+            ExportFormat.TXT -> (header + stripMarkdown(body)).toByteArray(Charsets.UTF_8)
+            ExportFormat.HTML -> renderSafeHtml(title, body, matter).toByteArray(Charsets.UTF_8)
+            ExportFormat.RTF -> renderRtf(title, body, matter).toByteArray(Charsets.US_ASCII)
+            ExportFormat.CSV -> renderCsv(title, body).toByteArray(Charsets.UTF_8)
+            ExportFormat.PDF -> renderPdfBytes(title, header + stripMarkdown(body))
+        }
+        return ExportResult(
+            bytes = bytes,
+            sha256Hash = KeystoreCryptoManager.sha256(bytes),
+            format = format
+        )
+    }
+
+    fun exportToUri(context: Context, uri: Uri, content: String): Result<Unit> =
+        exportBytesToUri(context, uri, content.toByteArray(Charsets.UTF_8))
+
+    fun exportBytesToUri(context: Context, uri: Uri, bytes: ByteArray): Result<Unit> = runCatching {
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(bytes)
+            out.flush()
         } ?: error("Could not open export destination.")
+    }
+
+    private fun stripMarkdown(md: String): String = md
+        .replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
+        .replace("**", "")
+
+    private fun escapeHtml(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(ch)
+            }
+        }
+    }
+
+    private fun renderSafeHtml(title: String, body: String, matter: MatterEntity?): String {
+        val safeTitle = escapeHtml(title)
+        val safeMatter = matter?.let { escapeHtml("${it.name} (${it.reference})") } ?: "Unassigned"
+        val paragraphs = body.lines().joinToString("\n") { line ->
+            val escaped = escapeHtml(line)
+            when {
+                line.startsWith("# ") -> "<h1>${escapeHtml(line.removePrefix("# "))}</h1>"
+                line.startsWith("## ") -> "<h2>${escapeHtml(line.removePrefix("## "))}</h2>"
+                line.startsWith("- ") -> "<p>&bull; ${escapeHtml(line.removePrefix("- "))}</p>"
+                line.isBlank() -> "<br/>"
+                else -> "<p>$escaped</p>"
+            }
+        }
+        return """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <title>$safeTitle</title>
+              <style>
+                body { font-family: Georgia, serif; max-width: 780px; margin: 40px auto; line-height: 1.55; color: #161c24; padding: 0 20px; }
+                .banner { background: #f4efe4; border-left: 4px solid #8a5a14; padding: 10px 14px; font-family: sans-serif; font-size: 13px; margin-bottom: 24px; }
+                h1, h2 { color: #0f3d2e; }
+              </style>
+            </head>
+            <body>
+              <div class="banner"><strong>Matter:</strong> $safeMatter &mdash; AskDube Export (Practitioner Review Required)</div>
+              $paragraphs
+            </body>
+            </html>
+        """.trimIndent()
+    }
+
+    private fun renderRtf(title: String, body: String, matter: MatterEntity?): String {
+        fun escapeRtf(input: String): String = buildString {
+            for (c in input) {
+                when (c) {
+                    '\\' -> append("\\\\")
+                    '{' -> append("\\{")
+                    '}' -> append("\\}")
+                    '\n' -> append("\\par\n")
+                    else -> if (c.code in 32..126) append(c) else append("\\u${c.code}?")
+                }
+            }
+        }
+        val matterInfo = matter?.let { "${it.name} (${it.reference})" } ?: "Unassigned"
+        return buildString {
+            append("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Times New Roman;}}\\fs24 ")
+            append("\\b ${escapeRtf(title)}\\b0\\par ")
+            append("\\i Matter: ${escapeRtf(matterInfo)} — AskDube Export\\i0\\par\\par ")
+            append(escapeRtf(stripMarkdown(body)))
+            append("}")
+        }
+    }
+
+    private fun renderCsv(title: String, body: String): String {
+        fun csvCell(v: String): String = "\"${v.replace("\"", "\"\"")}\""
+        return buildString {
+            appendLine("LineNumber,DocumentTitle,Content")
+            body.lines().forEachIndexed { idx, line ->
+                if (line.isNotBlank()) {
+                    appendLine("${idx + 1},${csvCell(title)},${csvCell(line)}")
+                }
+            }
+        }
+    }
+
+    private fun renderPdfBytes(title: String, fullText: String): ByteArray {
+        return runCatching {
+            val doc = PdfDocument()
+            val pageWidth = 595 // A4 points
+            val pageHeight = 842
+            val margin = 48f
+            val maxTextWidth = pageWidth - margin * 2
+            val titlePaint = Paint().apply {
+                color = Color.rgb(15, 61, 46)
+                textSize = 14f
+                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                isAntiAlias = true
+            }
+            val bodyPaint = Paint().apply {
+                color = Color.BLACK
+                textSize = 10.5f
+                typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+                isAntiAlias = true
+            }
+
+            val wrappedLines = mutableListOf<String>()
+            fullText.lines().forEach { rawLine ->
+                if (rawLine.isBlank()) {
+                    wrappedLines.add("")
+                } else {
+                    var remaining = rawLine
+                    while (remaining.isNotEmpty()) {
+                        val count = bodyPaint.breakText(remaining, true, maxTextWidth, null).coerceAtLeast(1)
+                        val splitIndex = if (count < remaining.length) {
+                            val lastSpace = remaining.lastIndexOf(' ', count)
+                            if (lastSpace > 10) lastSpace else count
+                        } else {
+                            count
+                        }
+                        wrappedLines.add(remaining.substring(0, splitIndex).trimEnd())
+                        remaining = remaining.substring(splitIndex).trimStart()
+                    }
+                }
+            }
+
+            val lineHeight = 15f
+            val usableHeight = pageHeight - margin * 2 - 28f
+            val linesPerPage = (usableHeight / lineHeight).toInt().coerceAtLeast(1)
+            val chunks = wrappedLines.chunked(linesPerPage).ifEmpty { listOf(listOf(title)) }
+
+            chunks.forEachIndexed { pageIdx, lines ->
+                val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageIdx + 1).create()
+                val page = doc.startPage(pageInfo)
+                val canvas = page.canvas
+                var y = margin
+                if (pageIdx == 0) {
+                    canvas.drawText(title.take(72), margin, y, titlePaint)
+                    y += 22f
+                } else {
+                    canvas.drawText("$title (Page ${pageIdx + 1})", margin, y, titlePaint)
+                    y += 20f
+                }
+                lines.forEach { line ->
+                    canvas.drawText(line, margin, y, bodyPaint)
+                    y += lineHeight
+                }
+                doc.finishPage(page)
+            }
+
+            val baos = ByteArrayOutputStream()
+            doc.writeTo(baos)
+            doc.close()
+            baos.toByteArray()
+        }.getOrElse {
+            renderPureKotlinPdfBytes(title, fullText)
+        }
+    }
+
+    private fun renderPureKotlinPdfBytes(title: String, fullText: String): ByteArray {
+        fun escPdf(s: String): String = s
+            .replace("\\", "\\\\")
+            .replace("(", "\\(")
+            .replace(")", "\\)")
+            .filter { it.code in 32..126 }
+
+        val lines = (listOf(title, "") + fullText.lines()).take(48)
+        val contentStream = buildString {
+            appendLine("BT")
+            appendLine("/F1 11 Tf")
+            appendLine("48 790 Td")
+            appendLine("14 TL")
+            lines.forEachIndexed { idx, line ->
+                val safe = escPdf(line.take(92))
+                if (idx == 0) appendLine("($safe) Tj")
+                else appendLine("T* ($safe) Tj")
+            }
+            appendLine("ET")
+        }
+
+        val objs = listOf(
+            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+            "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+            "4 0 obj << /Length ${contentStream.toByteArray(Charsets.US_ASCII).size} >>\nstream\n${contentStream}endstream\nendobj\n",
+            "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+        )
+
+        val out = ByteArrayOutputStream()
+        out.write("%PDF-1.4\n".toByteArray(Charsets.US_ASCII))
+        val offsets = mutableListOf<Int>()
+        objs.forEach { obj ->
+            offsets.add(out.size())
+            out.write(obj.toByteArray(Charsets.US_ASCII))
+        }
+        val xrefPos = out.size()
+        out.write("xref\n0 ${objs.size + 1}\n".toByteArray(Charsets.US_ASCII))
+        out.write("0000000000 65535 f \n".toByteArray(Charsets.US_ASCII))
+        offsets.forEach { off ->
+            out.write(String.format(java.util.Locale.US, "%010d 00000 n \n", off).toByteArray(Charsets.US_ASCII))
+        }
+        out.write("trailer << /Size ${objs.size + 1} /Root 1 0 R >>\nstartxref\n$xrefPos\n%%EOF\n".toByteArray(Charsets.US_ASCII))
+        return out.toByteArray()
     }
 }

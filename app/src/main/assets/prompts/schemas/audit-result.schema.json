@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ForensicAuditResult",
+  "type": "object",
+  "required": ["workflowRunId", "documentsScanned", "chronologyEventsAdded", "evidenceItemsAdded", "obligationsAdded", "financialEntriesAdded", "contradictionsFlagged"],
+  "properties": {
+    "workflowRunId": { "type": "string" },
+    "documentsScanned": { "type": "integer", "minimum": 0 },
+    "chronologyEventsAdded": { "type": "integer", "minimum": 0 },
+    "evidenceItemsAdded": { "type": "integer", "minimum": 0 },
+    "obligationsAdded": { "type": "integer", "minimum": 0 },
+    "financialEntriesAdded": { "type": "integer", "minimum": 0 },
+    "admissionsDenialsAdded": { "type": "integer", "minimum": 0 },
+    "contradictionsFlagged": { "type": "integer", "minimum": 0 },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

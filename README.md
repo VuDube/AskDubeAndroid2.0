@@ -1,11 +1,21 @@
 # AskDube — Native Android Legal Intelligence & Litigation Workspace
 
-AskDube is a privacy-first, offline-first native Android application built with Kotlin, Jetpack Compose, Material 3, Room/SQLite FTS4, Android Keystore, and AndroidX BiometricPrompt for South African criminal and civil litigation practice.
+AskDube is a privacy-first, offline-first native Android application built with Kotlin, Jetpack Compose, Material 3 (`NavigationSuiteScaffold` & `WindowSizeClass`), Room/SQLite FTS4, WorkManager, Android Keystore AES-256-GCM, AndroidX `BiometricPrompt`, and Jetpack `CredentialManager` for South African criminal and civil litigation practice.
 
-## Implemented Capabilities
-- **Adaptive 5-Destination Shell:** Home, Chat, Matters, Library, and More using Material 3 `NavigationSuiteScaffold` (`NavigationBar` on compact phones, `NavigationRail` on wider displays) plus native `SplashScreen` API launch.
-- **Matters & Litigation Workspace:** Create, filter, archive, and delete isolated legal matters with Parties, Instructions, Documents, Chronology, Evidence, Obligations, decimal-safe ZAR Financial Reconciliation, Contradictions, Drafts, and Audit Log.
-- **Unified Document Library & Ingestion:** Android SAF multi-file import and direct text entry, SHA-256 integrity hashing and verification, DOCX OpenXML & streaming text extraction, Android `PdfRenderer` inspection, and SQLite FTS4 full-text chunk indexing.
-- **Chat & Deterministic Local RAG:** Four operating modes (Legal Research, Forensic Investigation, Legal Drafting, General Matter Analysis), matter-scoped source selection, verified local citation inspection, and truthful local model lifecycle reporting (`Qwen3-0.6B` / Cactus runtime status).
-- **Forensic Audit & Drafting Studio:** Deterministic extraction of dates, ZAR amounts, obligations, and contradiction candidates; South African legal drafting templates with QA placeholder warnings, explicit practitioner approval, and SAF `.md` export.
-- **Legal Research & Security:** De-identified query privacy preview (SA ID/phone/email/case redaction), SAFLII / gov.za / Judiciary portals, Keystore AES-256-GCM configuration encryption, Biometric/device-credential lock, and live device RAM/storage diagnostics.
+## Key Capabilities
+- **Adaptive Compact & Expanded Shell:** Single-pane mobile layout and dual-pane tablet/foldable layouts across Home, Chat, Matters (`13` tabs/sections + Chronology Timeline toggle), Document Library (`9` state/format filters + page-by-page `PdfRenderer` + manual OCR transcription + version history), and More.
+- **Versioned Prompt, Policy & Skill Runtime:** Dynamic asset loader (`SkillRegistry`) with SHA-256 verification across system prompts, 5 safety policies, 5 JSON schemas, and 17 legal skills (`assets/prompts/manifest.json`).
+- **On-Device AI Governor & Local RAG:** Explicit `Qwen3-0.6B` / Cactus JNI lifecycle (`LocalInferenceManager`) with `4 GB` RAM governance, resumable HTTP `Range` downloads, matter-scoped FTS4 passage retrieval, and `PromptInjectionSanitizer`.
+- **9-Stage Deterministic Forensic Audit:** Persists step ledger (`WorkflowStepEntity`), chronologies, SHA-256 evidence register, obligations, `BigDecimal` ZAR financial ledger, admissions/denials with `withoutPrejudiceFlag`, South African statutory/case citations, and cross-document contradiction candidates.
+- **Drafting Studio & Multi-Format Export:** 19 South African templates across 12 categories (with unverified seed warnings), Find/Replace, QA placeholder & court checks, explicit practitioner approval, and SAF export to **PDF, Markdown, TXT, safe escaped HTML, RTF, and CSV** with SHA-256 `ExportArtifactEntity` logging.
+- **Cloudflare Research & WebAuthn Gateway (`backend/research-gateway/`):** De-identified legal research across Brave, Exa, and SA official sources (`saflii.org`, `gov.za`, `judiciary.org.za`) plus WebAuthn passkey registration/login verification.
+- **Zero-Knowledge Encrypted Cloud Sync:** Client-side `AKD1` AES-256-GCM encryption before WorkManager uploads to S3/R2/B2/MinIO (AWS SigV4) and OAuth PKCE client placeholders, with persistent sync job tracking and conflict resolution (`KEEP_BOTH`, `KEEP_LOCAL`, `KEEP_REMOTE`).
+- **Automated CI/CD & Signing:** GitHub Actions workflows (`.github/workflows/ci.yml`, `release.yml`, `provision-signing-secrets.yml`) and `scripts/generate-release-keystore.sh`.
+
+## Documentation
+- Architecture: `docs/architecture/`
+- Security & Key Management: `docs/security/`
+- POPIA & Data Minimisation: `docs/privacy/`
+- Release CI/CD & Cloudflare Gateway: `docs/operations/`
+- Test Plan & Redmi 15C Validation: `docs/testing/`
+- Decisions: `docs/decisions/`

@@ -1,0 +1,124 @@
+name: AskDube Release Build & GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Semantic version name (e.g. 1.1.0)'
+        required: false
+        default: '1.0.0'
+      publish_github_release:
+        description: 'Create or update GitHub Release for this run'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Signed Release APK & AAB
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Node.js 20 & verify gateway tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node --test backend/research-gateway/test/gateway.test.mjs
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Derive monotonic Version Code and Version Name
+        id: version
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ github.event.inputs.version_name }}" ]]; then
+            VER_NAME="${{ github.event.inputs.version_name }}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VER_NAME="${TAG_NAME}"
+          else
+            VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          VER_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VER_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode persistent Release Keystore from GitHub Secrets
+        id: signing
+        run: |
+          if [[ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" && -n "${{ secrets.RELEASE_KEYSTORE_PASSWORD }}" && -n "${{ secrets.RELEASE_KEY_ALIAS }}" && -n "${{ secrets.RELEASE_KEY_PASSWORD }}" ]]; then
+            KEYSTORE_TMP="${RUNNER_TEMP}/askdube-release.p12"
+            echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > "${KEYSTORE_TMP}"
+            chmod 600 "${KEYSTORE_TMP}"
+            echo "keystore_path=${KEYSTORE_TMP}" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured with persistent repository keystore secret."
+          else
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::RELEASE_KEYSTORE_* secrets are not configured. Building unsigned release artifacts. Run scripts/generate-release-keystore.sh or provision-signing-secrets.yml to enable signed releases."
+          fi
+
+      - name: Make gradlew executable & run unit tests
+        run: |
+          chmod +x ./gradlew
+          if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Assemble Release APK & App Bundle (AAB)
+        env:
+          ASKDUBE_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          ASKDUBE_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          RELEASE_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Stage artifacts & generate SHA-256 checksums
+        id: artifacts
+        run: |
+          mkdir -p dist
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            cp app/build/outputs/apk/release/app-release.apk "dist/AskDube-${{ steps.version.outputs.version_name }}-signed.apk"
+          else
+            cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/AskDube-${{ steps.version.outputs.version_name }}-unsigned.apk"
+          fi
+          cp app/build/outputs/bundle/release/app-release.aab "dist/AskDube-${{ steps.version.outputs.version_name }}.aab"
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Clean temporary keystore file
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/askdube-release.p12"
+
+      - name: Upload Release Artifacts to Workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: askdube-release-${{ steps.version.outputs.version_name }}
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: ${{ github.event_name == 'push' || github.event.inputs.publish_github_release == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: AskDube ${{ steps.version.outputs.version_name }}
+          generate_release_notes: true
+          files: dist/*

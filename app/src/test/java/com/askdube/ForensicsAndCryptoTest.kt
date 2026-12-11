@@ -1,0 +1,160 @@
+package com.askdube
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.askdube.core.database.AskDubeDatabase
+import com.askdube.core.database.DocumentChunkEntity
+import com.askdube.core.database.DocumentEntity
+import com.askdube.core.database.MatterEntity
+import com.askdube.core.forensics.ForensicAuditEngine
+import com.askdube.core.security.KeystoreCryptoManager
+import com.askdube.core.storage.S3CompatibleStorageProvider
+import com.askdube.core.storage.S3ProviderConfig
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.security.SecureRandom
+import java.util.Date
+import javax.crypto.spec.SecretKeySpec
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ForensicsAndCryptoTest {
+
+    private lateinit var context: Context
+    private lateinit var db: AskDubeDatabase
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        db = Room.inMemoryDatabaseBuilder(context, AskDubeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun forensicAuditEngine_runsAll9StagesAndDetectsContradictionsAdmissionsAndZar() = runBlocking {
+        val now = 1_700_000_000_000L
+        db.matterDao().upsertMatter(
+            MatterEntity(id = "m1", name = "Acme v Sithole", reference = "MAT-9", type = "CIVIL", createdAt = now, updatedAt = now)
+        )
+        db.documentDao().upsertDocument(
+            DocumentEntity(
+                id = "d1", matterId = "m1", title = "Demand", fileName = "demand.txt",
+                mimeType = "text/plain", extension = "txt", sizeBytes = 300, sha256Hash = "1111aaaa",
+                createdAt = now, updatedAt = now
+            )
+        )
+        db.documentDao().upsertDocument(
+            DocumentEntity(
+                id = "d2", matterId = "m1", title = "Response", fileName = "response.txt",
+                mimeType = "text/plain", extension = "txt", sizeBytes = 300, sha256Hash = "2222bbbb",
+                createdAt = now, updatedAt = now
+            )
+        )
+        db.documentDao().insertChunks(
+            listOf(
+                DocumentChunkEntity(
+                    chunkId = "c1", documentId = "d1", documentTitle = "demand.txt", matterId = "m1",
+                    chunkIndex = 0, pageNumber = 1, paragraphStart = 1, paragraphEnd = 2, headingPath = "Sec 1",
+                    content = "On 2024-03-15 the Defendant must pay R 50000.00 under Prescription Act 68 of 1969.",
+                    sha256Hash = "1111aaaa", ocrDerived = false, createdAt = now
+                ),
+                DocumentChunkEntity(
+                    chunkId = "c2", documentId = "d2", documentTitle = "response.txt", matterId = "m1",
+                    chunkIndex = 0, pageNumber = 1, paragraphStart = 1, paragraphEnd = 2, headingPath = "Sec 1",
+                    content = "WITHOUT PREJUDICE: On 2024-04-20 Respondent admits R 25000.00 paid while denying balance in Smith v Jones [2021] ZASCA 42.",
+                    sha256Hash = "2222bbbb", ocrDerived = false, createdAt = now
+                )
+            )
+        )
+
+        val engine = ForensicAuditEngine(db.documentDao(), db.matterDao(), db.forensicDao(), db.draftingAndResearchDao())
+        val summary = engine.runDeterministicAudit(
+            matterId = "m1",
+            auditName = "Unit Audit",
+            selectedDocumentIds = setOf("d1", "d2"),
+            includeChronology = true,
+            includeFinancials = true,
+            includeObligations = true,
+            includeContradictions = true
+        )
+
+        assertEquals(2, summary.documentsScanned)
+        assertEquals(9, summary.workflowStepsRecorded)
+        assertTrue(summary.chronologyEventsAdded >= 2)
+        assertTrue(summary.financialEntriesAdded >= 2)
+        assertTrue(summary.obligationsAdded >= 1)
+        assertTrue(summary.admissionsAdded >= 1)
+        assertTrue(summary.authoritiesAdded >= 2)
+        assertTrue(summary.contradictionsFlagged >= 1)
+
+        val steps = db.draftingAndResearchDao().observeWorkflowSteps(summary.workflowRunId).first()
+        assertEquals(9, steps.size)
+
+        val admissions = db.forensicDao().observeAdmissionsDenials("m1").first()
+        assertTrue(admissions.any { it.withoutPrejudiceFlag })
+    }
+
+    @Test
+    fun envelopeEncryption_roundTripsAndRejectsTampering() {
+        val rawKek = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val kek = SecretKeySpec(rawKek, "AES")
+        val secret = "Confidential South African Affidavit Text".toByteArray(Charsets.UTF_8)
+
+        val encrypted = KeystoreCryptoManager.encryptEnvelope(secret, kek).getOrThrow()
+        assertEquals('A'.code.toByte(), encrypted[0])
+        assertEquals('K'.code.toByte(), encrypted[1])
+        assertEquals('D'.code.toByte(), encrypted[2])
+        assertEquals('1'.code.toByte(), encrypted[3])
+
+        val decrypted = KeystoreCryptoManager.decryptEnvelope(encrypted, kek).getOrThrow()
+        assertTrue(secret.contentEquals(decrypted))
+
+        val tampered = encrypted.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(tampered, kek).isFailure)
+    }
+
+    @Test
+    fun s3Signer_producesValidAwsV4HeadersAndOpaqueObjectKey() {
+        val provider = S3CompatibleStorageProvider(
+            S3ProviderConfig(
+                providerId = "amazon_s3",
+                endpoint = "https://s3.af-south-1.amazonaws.com",
+                region = "af-south-1",
+                bucket = "askdube-vault",
+                accessKeyId = "AKIAIOSFODNN7EXAMPLE",
+                secretAccessKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+            )
+        )
+        val opaqueKey = provider.buildOpaqueObjectKey("Sensitive Client Name Pty Ltd")
+        assertFalse(opaqueKey.contains("Sensitive"))
+        assertTrue(opaqueKey.endsWith(".akd1"))
+
+        val headers = provider.signAwsV4(
+            method = "GET",
+            fullUrl = "https://s3.af-south-1.amazonaws.com/askdube-vault?list-type=2",
+            payloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            dateOverride = Date(1_700_000_000_000L)
+        )
+        val auth = headers["Authorization"].orEmpty()
+        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/"))
+        assertTrue(auth.contains("/af-south-1/s3/aws4_request"))
+        assertTrue(headers.containsKey("x-amz-date"))
+        assertTrue(headers.containsKey("x-amz-content-sha256"))
+    }
+}

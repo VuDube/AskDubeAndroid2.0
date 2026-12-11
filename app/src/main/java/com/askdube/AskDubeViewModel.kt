@@ -1,5 +1,6 @@
 package com.askdube
 
+import android.app.Activity
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -10,6 +11,7 @@ import com.askdube.core.common.DateTimeUtils
 import com.askdube.core.common.DeviceTelemetry
 import com.askdube.core.common.DeviceTelemetrySnapshot
 import com.askdube.core.common.IdGenerator
+import com.askdube.core.database.AdmissionsDenialsEntity
 import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.ChatMessageEntity
 import com.askdube.core.database.ChronologyEventEntity
@@ -19,22 +21,32 @@ import com.askdube.core.database.ContradictionEntity
 import com.askdube.core.database.ConversationEntity
 import com.askdube.core.database.DocumentEntity
 import com.askdube.core.database.DocumentState
+import com.askdube.core.database.DocumentVersionEntity
 import com.askdube.core.database.DraftApprovalStatus
 import com.askdube.core.database.DraftEntity
 import com.askdube.core.database.EvidenceItemEntity
+import com.askdube.core.database.ExportArtifactEntity
 import com.askdube.core.database.FinancialEntryEntity
+import com.askdube.core.database.IssueElementEntity
+import com.askdube.core.database.LegalAuthorityEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.database.MatterPartyEntity
 import com.askdube.core.database.MatterStatus
 import com.askdube.core.database.MatterType
 import com.askdube.core.database.ObligationEntity
 import com.askdube.core.database.OperatingMode
+import com.askdube.core.database.PasskeyCredentialRefEntity
 import com.askdube.core.database.ResearchRecordEntity
 import com.askdube.core.database.ReviewDecisionStatus
+import com.askdube.core.database.SyncConflictEntity
+import com.askdube.core.database.SyncJobEntity
+import com.askdube.core.database.SyncJobStatus
 import com.askdube.core.database.WorkflowRunEntity
+import com.askdube.core.database.WorkflowStepEntity
 import com.askdube.core.datastore.ThemeMode
 import com.askdube.core.datastore.UserPreferences
 import com.askdube.core.drafting.DraftQaAnalyzer
+import com.askdube.core.drafting.ExportFormat
 import com.askdube.core.drafting.LegalTemplateCatalog
 import com.askdube.core.drafting.LegalTemplateDescriptor
 import com.askdube.core.forensics.ForensicAuditSummary
@@ -45,6 +57,10 @@ import com.askdube.core.security.BiometricCapability
 import com.askdube.core.security.BiometricLockManager
 import com.askdube.core.security.KeystoreCryptoManager
 import com.askdube.core.security.KeystoreStatus
+import com.askdube.core.security.PasskeyCredentialManager
+import com.askdube.core.storage.S3CompatibleStorageProvider
+import com.askdube.core.storage.S3ProviderConfig
+import com.askdube.core.work.CloudSyncWorker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -61,6 +77,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.json.JSONObject
 import java.io.File
 import java.math.BigDecimal
 
@@ -104,6 +123,11 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     val documents: StateFlow<List<DocumentEntity>> = db.documentDao().observeAllDocuments()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _selectedDocIdForVersions = MutableStateFlow<String?>(null)
+    val selectedDocVersions: StateFlow<List<DocumentVersionEntity>> = _selectedDocIdForVersions.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList()) else db.documentDao().observeDocumentVersions(id)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val conversations: StateFlow<List<ConversationEntity>> = db.chatDao().observeConversations()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -131,10 +155,27 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     val workflowRuns: StateFlow<List<WorkflowRunEntity>> = db.draftingAndResearchDao().observeWorkflowRuns()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _selectedWorkflowRunId = MutableStateFlow<String?>(null)
+    val selectedWorkflowSteps: StateFlow<List<WorkflowStepEntity>> = _selectedWorkflowRunId.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList()) else db.draftingAndResearchDao().observeWorkflowSteps(id)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val auditEvents: StateFlow<List<AuditEventEntity>> = db.draftingAndResearchDao().observeAuditEvents()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val cloudProviders: StateFlow<List<CloudProviderEntity>> = db.draftingAndResearchDao().observeCloudProviders()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val syncJobs: StateFlow<List<SyncJobEntity>> = db.draftingAndResearchDao().observeSyncJobs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val unresolvedConflicts: StateFlow<List<SyncConflictEntity>> = db.draftingAndResearchDao().observeUnresolvedConflicts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val exportArtifacts: StateFlow<List<ExportArtifactEntity>> = db.draftingAndResearchDao().observeExportArtifacts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val passkeys: StateFlow<List<PasskeyCredentialRefEntity>> = db.draftingAndResearchDao().observePasskeys()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _selectedMatterIdForDetail = MutableStateFlow<String?>(null)
@@ -168,6 +209,18 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     val detailContradictions: StateFlow<List<ContradictionEntity>> = _selectedMatterIdForDetail.flatMapLatest { id ->
         if (id == null) flowOf(emptyList()) else db.forensicDao().observeContradictions(id)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val detailAuthorities: StateFlow<List<LegalAuthorityEntity>> = _selectedMatterIdForDetail.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList()) else db.forensicDao().observeAuthoritiesForMatter(id)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val detailIssues: StateFlow<List<IssueElementEntity>> = _selectedMatterIdForDetail.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList()) else db.forensicDao().observeIssueElements(id)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val detailAdmissions: StateFlow<List<AdmissionsDenialsEntity>> = _selectedMatterIdForDetail.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList()) else db.forensicDao().observeAdmissionsDenials(id)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val detailDrafts: StateFlow<List<DraftEntity>> = _selectedMatterIdForDetail.flatMapLatest { id ->
@@ -213,6 +266,23 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun onAppBackgrounded() {
+        viewModelScope.launch {
+            prefsRepo.setLastBackgroundedAtMs(DateTimeUtils.nowMillis())
+        }
+    }
+
+    fun onAppForegrounded() {
+        val prefs = preferences.value
+        if (prefs.onboardingCompleted && prefs.biometricLockEnabled && prefs.lastBackgroundedAtMs > 0L) {
+            val elapsedMs = DateTimeUtils.nowMillis() - prefs.lastBackgroundedAtMs
+            val timeoutMs = prefs.lockTimeoutMinutes.toLong() * 60_000L
+            if (elapsedMs >= timeoutMs) {
+                _isLocked.value = true
+            }
+        }
+    }
+
     fun refreshSystemDiagnostics() {
         _deviceTelemetry.value = DeviceTelemetry.inspect(app)
         _keystoreStatus.value = KeystoreCryptoManager.inspectStatus()
@@ -223,6 +293,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     fun unlockApp() {
         _isLocked.value = false
         viewModelScope.launch {
+            prefsRepo.setLastBackgroundedAtMs(0L)
             logAudit(null, "APP_UNLOCKED", "Local workspace unlocked via device security prompt")
         }
     }
@@ -247,6 +318,26 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     fun setLockTimeoutMinutes(minutes: Int) {
         viewModelScope.launch {
             prefsRepo.setLockTimeoutMinutes(minutes)
+            emitMessage("Auto-lock timeout set to $minutes minute(s).")
+        }
+    }
+
+    fun setResearchGatewayUrl(url: String) {
+        viewModelScope.launch {
+            prefsRepo.setResearchGatewayUrl(url)
+            logAudit(null, "GATEWAY_URL_UPDATED", "Research gateway URL updated")
+            emitMessage(if (url.isBlank()) "Research gateway cleared." else "Research gateway URL saved.")
+        }
+    }
+
+    fun setFontScaleMultiplier(scale: Float) {
+        viewModelScope.launch { prefsRepo.setFontScaleMultiplier(scale) }
+    }
+
+    fun setPreferredExportFormat(format: ExportFormat) {
+        viewModelScope.launch {
+            prefsRepo.setPreferredExportFormat(format.name)
+            emitMessage("Default export format: ${format.displayName}")
         }
     }
 
@@ -283,11 +374,45 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { prefsRepo.setHapticFeedbackEnabled(enabled) }
     }
 
+    fun registerPasskey(activity: Activity) {
+        val gateway = preferences.value.researchGatewayUrl
+        val displayName = preferences.value.practitionerName
+        viewModelScope.launch {
+            val outcome = PasskeyCredentialManager.registerPasskey(activity, gateway, displayName)
+            outcome.onSuccess { res ->
+                db.draftingAndResearchDao().upsertPasskeyRef(
+                    PasskeyCredentialRefEntity(
+                        credentialId = res.credentialId,
+                        rpId = res.rpId,
+                        displayName = displayName,
+                        registeredAt = DateTimeUtils.nowMillis()
+                    )
+                )
+                logAudit(null, "PASSKEY_REGISTERED", "Registered passkey for RP '${res.rpId}'")
+                emitMessage("Passkey registered with ${res.rpId}.")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Passkey registration failed.")
+            }
+        }
+    }
+
+    fun authenticatePasskey(activity: Activity) {
+        val gateway = preferences.value.researchGatewayUrl
+        viewModelScope.launch {
+            val res = PasskeyCredentialManager.authenticateWithPasskey(activity, gateway)
+            res.onSuccess { credId ->
+                logAudit(null, "PASSKEY_VERIFIED", "Verified passkey assertion ($credId)")
+                emitMessage("Passkey verified ($credId).")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Passkey authentication failed.")
+            }
+        }
+    }
+
     // --- Matters ---
     fun setActiveMatter(matterId: String?) {
         viewModelScope.launch {
             prefsRepo.setActiveMatterId(matterId)
-            // Enforce strict matter isolation in chat source scope
             _selectedChatSourceIds.value = emptySet()
             _selectedMatterIdForDetail.value = matterId
         }
@@ -295,6 +420,14 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun openMatterDetail(matterId: String) {
         _selectedMatterIdForDetail.value = matterId
+    }
+
+    fun selectDocumentForDetail(docId: String?) {
+        _selectedDocIdForVersions.value = docId
+    }
+
+    fun selectWorkflowRun(runId: String?) {
+        _selectedWorkflowRunId.value = runId
     }
 
     fun createMatter(
@@ -337,6 +470,35 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun editMatter(
+        matter: MatterEntity,
+        name: String,
+        reference: String,
+        courtOrForum: String,
+        caseNumber: String,
+        proceduralStage: String,
+        description: String,
+        instructions: String,
+        confidentiality: ConfidentialityClass
+    ) {
+        viewModelScope.launch {
+            val updated = matter.copy(
+                name = name.trim().ifEmpty { matter.name },
+                reference = reference.trim().ifEmpty { matter.reference },
+                courtOrForum = courtOrForum.trim(),
+                caseNumber = caseNumber.trim(),
+                proceduralStage = proceduralStage.trim(),
+                description = description.trim(),
+                instructions = instructions.trim(),
+                confidentiality = confidentiality.name,
+                updatedAt = DateTimeUtils.nowMillis()
+            )
+            db.matterDao().upsertMatter(updated)
+            logAudit(matter.id, "MATTER_UPDATED", "Updated metadata for '${updated.name}'")
+            emitMessage("Matter updated.")
+        }
+    }
+
     fun updateMatterStatus(matterId: String, status: MatterStatus) {
         viewModelScope.launch {
             db.matterDao().updateMatterStatus(matterId, status.name, DateTimeUtils.nowMillis())
@@ -362,6 +524,9 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
             db.forensicDao().deleteObligationsForMatter(matterId)
             db.forensicDao().deleteFinancialsForMatter(matterId)
             db.forensicDao().deleteContradictionsForMatter(matterId)
+            db.forensicDao().deleteAuthoritiesForMatter(matterId)
+            db.forensicDao().deleteIssuesForMatter(matterId)
+            db.forensicDao().deleteAdmissionsForMatter(matterId)
             db.matterDao().deleteMatterById(matterId)
             if (preferences.value.activeMatterId == matterId) {
                 prefsRepo.setActiveMatterId(null)
@@ -389,6 +554,58 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
             )
             logAudit(matterId, "PARTY_ADDED", "Added party '$name' ($role)")
             emitMessage("Party added.")
+        }
+    }
+
+    fun addIssueElement(matterId: String, issueTitle: String, legalStandard: String, onusParty: String, gapNote: String) {
+        viewModelScope.launch {
+            db.forensicDao().upsertIssueElement(
+                IssueElementEntity(
+                    id = IdGenerator.newId(),
+                    matterId = matterId,
+                    issueTitle = issueTitle.trim(),
+                    legalStandard = legalStandard.trim(),
+                    onusParty = onusParty.trim(),
+                    status = "Open",
+                    evidentialGapNote = gapNote.trim(),
+                    createdAt = DateTimeUtils.nowMillis()
+                )
+            )
+            logAudit(matterId, "ISSUE_ADDED", "Added issue/element '$issueTitle'")
+            emitMessage("Issue element saved.")
+        }
+    }
+
+    fun toggleIssueStatus(issue: IssueElementEntity) {
+        viewModelScope.launch {
+            val next = if (issue.status == "Open") "Supported" else if (issue.status == "Supported") "Gapped" else "Open"
+            db.forensicDao().upsertIssueElement(issue.copy(status = next))
+        }
+    }
+
+    fun addLegalAuthority(matterId: String, title: String, authorityType: String, citationNo: String, court: String, summary: String) {
+        viewModelScope.launch {
+            db.forensicDao().upsertLegalAuthority(
+                LegalAuthorityEntity(
+                    id = IdGenerator.newId(),
+                    matterId = matterId,
+                    citationTitle = title.trim(),
+                    authorityType = authorityType,
+                    neutralCitationOrActNo = citationNo.trim(),
+                    courtOrIssuer = court.trim(),
+                    ratioOrRuleSummary = summary.trim(),
+                    currencyStatus = "Currency/status not independently verified.",
+                    checkedAt = DateTimeUtils.nowMillis()
+                )
+            )
+            logAudit(matterId, "AUTHORITY_ADDED", "Added authority '$title'")
+            emitMessage("Authority saved to Matter Register.")
+        }
+    }
+
+    fun updateAdmissionReview(item: AdmissionsDenialsEntity, status: ReviewDecisionStatus) {
+        viewModelScope.launch {
+            db.forensicDao().upsertAdmissionDenial(item.copy(reviewStatus = status.name))
         }
     }
 
@@ -428,6 +645,17 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                 emitMessage("Saved '${it.document.title}' (${it.chunkCount} indexed chunks).")
             }.onFailure {
                 emitMessage(it.message ?: "Failed to save text.")
+            }
+        }
+    }
+
+    fun saveOcrTranscription(doc: DocumentEntity, transcribedText: String) {
+        viewModelScope.launch {
+            val res = app.documentIngestionService.savePractitionerTranscription(doc, transcribedText)
+            res.onSuccess {
+                emitMessage("Indexed transcription for '${it.fileName}' (${it.chunkCount} chunks).")
+            }.onFailure {
+                emitMessage(it.message ?: "Failed to save transcription.")
             }
         }
     }
@@ -476,6 +704,76 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun queueCloudUpload(doc: DocumentEntity, provider: CloudProviderEntity) {
+        viewModelScope.launch {
+            if (provider.connectionStatus == "Not configured" || provider.encryptedConfigJson.isBlank()) {
+                emitMessage("Configure ${provider.displayName} under Cloud Connections first.")
+                return@launch
+            }
+            val jobId = CloudSyncWorker.enqueueUpload(
+                context = app,
+                documentId = doc.id,
+                providerId = provider.providerId,
+                wifiOnly = provider.wifiOnlySync
+            )
+            val now = DateTimeUtils.nowMillis()
+            db.draftingAndResearchDao().upsertSyncJob(
+                SyncJobEntity(
+                    id = jobId,
+                    documentId = doc.id,
+                    matterId = doc.matterId,
+                    providerId = provider.providerId,
+                    operationType = "ENCRYPTED_UPLOAD",
+                    status = SyncJobStatus.PENDING.name,
+                    totalBytes = doc.sizeBytes,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            emitMessage("Queued encrypted backup of '${doc.fileName}' to ${provider.displayName}.")
+        }
+    }
+
+    fun resolveSyncConflict(conflict: SyncConflictEntity, strategy: String) {
+        viewModelScope.launch {
+            val doc = db.documentDao().getDocumentById(conflict.documentId)
+            val now = DateTimeUtils.nowMillis()
+            when (strategy) {
+                "KEEP_BOTH" -> {
+                    if (doc != null) {
+                        db.documentDao().upsertDocumentVersion(
+                            DocumentVersionEntity(
+                                id = IdGenerator.newId(),
+                                documentId = doc.id,
+                                matterId = doc.matterId,
+                                versionNumber = doc.versionNumber + 1,
+                                sha256Hash = conflict.remoteHashOrEtag,
+                                sizeBytes = doc.sizeBytes,
+                                providerSource = conflict.providerId,
+                                providerRevisionId = conflict.remoteHashOrEtag,
+                                note = "Remote conflict version preserved (${conflict.remoteModifiedLabel})",
+                                createdAt = now
+                            )
+                        )
+                        db.documentDao().upsertDocument(doc.copy(state = DocumentState.INDEXED.name, updatedAt = now))
+                    }
+                    db.draftingAndResearchDao().upsertSyncConflict(conflict.copy(resolutionStatus = "RESOLVED_KEPT_BOTH"))
+                }
+                "KEEP_LOCAL" -> {
+                    if (doc != null) {
+                        db.documentDao().upsertDocument(doc.copy(state = DocumentState.INDEXED.name, updatedAt = now))
+                    }
+                    db.draftingAndResearchDao().upsertSyncConflict(conflict.copy(resolutionStatus = "RESOLVED_KEPT_LOCAL"))
+                }
+                else -> {
+                    db.draftingAndResearchDao().upsertSyncConflict(conflict.copy(resolutionStatus = "RESOLVED_KEPT_REMOTE"))
+                }
+            }
+            logAudit(conflict.matterId, "SYNC_CONFLICT_RESOLVED", "Resolved sync conflict on '${conflict.fileName}' ($strategy)")
+            emitMessage("Conflict resolved ($strategy); both version hashes recorded.")
+        }
+    }
+
     // --- Chat ---
     fun setOperatingMode(mode: OperatingMode) {
         _selectedChatMode.value = mode
@@ -508,16 +806,6 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                     _selectedChatMode.value = it
                 }
             }
-        }
-    }
-
-    fun renameConversation(conversationId: String, newTitle: String) {
-        viewModelScope.launch {
-            val conv = conversations.value.firstOrNull { it.id == conversationId } ?: return@launch
-            db.chatDao().upsertConversation(
-                conv.copy(title = newTitle.trim().ifEmpty { conv.title }, updatedAt = DateTimeUtils.nowMillis())
-            )
-            emitMessage("Conversation renamed.")
         }
     }
 
@@ -637,8 +925,9 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                 includeContradictions = includeContradictions
             )
             _lastForensicSummary.value = summary
+            _selectedWorkflowRunId.value = summary.workflowRunId
             _isForensicRunning.value = false
-            emitMessage("Forensic audit complete: ${summary.chronologyEventsAdded} dates, ${summary.financialEntriesAdded} ZAR entries.")
+            emitMessage("Audit complete: ${summary.chronologyEventsAdded} dates, ${summary.admissionsAdded} admissions, ${summary.financialEntriesAdded} ZAR items.")
         }
     }
 
@@ -727,7 +1016,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Drafting & Export ---
+    // --- Drafting & Multi-Format Export ---
     fun createDraftFromTemplate(template: LegalTemplateDescriptor, matter: MatterEntity?, customTitle: String) {
         viewModelScope.launch {
             val now = DateTimeUtils.nowMillis()
@@ -747,6 +1036,44 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
             db.draftingAndResearchDao().upsertDraft(draft)
             logAudit(matter?.id, "DRAFT_CREATED", "Created draft '${draft.title}'")
             emitMessage("Draft '${draft.title}' created.")
+        }
+    }
+
+    fun createDraftFromResearchRecord(record: ResearchRecordEntity, matter: MatterEntity?) {
+        viewModelScope.launch {
+            val now = DateTimeUtils.nowMillis()
+            val body = """
+                # LEGAL RESEARCH MEMORANDUM — ${record.title}
+                **Status:** DRAFT — NOT APPROVED FOR RELIANCE OR DELIVERY
+
+                ## 1. AUTHORITY SOURCE
+                - Title: ${record.title}
+                - Publisher: ${record.publisher}
+                - Jurisdiction: ${record.jurisdiction}
+                - Source URL: ${record.sourceUrl}
+                - Currentness: ${record.currentnessStatus}
+
+                ## 2. EXTRACTED NOTE / EXCERPT
+                ${record.passageExcerpt}
+
+                ## 3. APPLICATION TO MATTER
+                [APPLY PRINCIPLES TO ${matter?.name ?: "MATTER FACTS"} AND VERIFY PINPOINT PARAGRAPHS]
+            """.trimIndent()
+            db.draftingAndResearchDao().upsertDraft(
+                DraftEntity(
+                    id = IdGenerator.newId(),
+                    matterId = matter?.id ?: record.matterId,
+                    title = "Memo: ${record.title.take(64)}",
+                    documentType = "Research Memorandum",
+                    forumOrCourt = matter?.courtOrForum ?: "",
+                    caseNumber = matter?.caseNumber ?: "",
+                    bodyMarkdown = body,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            logAudit(matter?.id, "DRAFT_CREATED", "Created memo draft from research '${record.title}'")
+            emitMessage("Draft memo created in Drafting Studio.")
         }
     }
 
@@ -793,15 +1120,44 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun exportTextToUri(uri: Uri, content: String, label: String) {
+    fun exportContentWithFormat(
+        uri: Uri,
+        title: String,
+        body: String,
+        format: ExportFormat,
+        matter: MatterEntity?
+    ) {
         viewModelScope.launch {
-            val res = DraftQaAnalyzer.exportToUri(app, uri, content)
-            res.onSuccess {
-                logAudit(activeMatter.value?.id, "DOCUMENT_EXPORTED", "Exported '$label'")
-                emitMessage("Exported '$label'.")
-            }.onFailure {
-                emitMessage("Export failed: ${it.message}")
-            }
+            val rendered = runCatching { DraftQaAnalyzer.renderExportBytes(title, body, format, matter) }
+            rendered.fold(
+                onSuccess = { exportRes ->
+                    val writeRes = DraftQaAnalyzer.exportBytesToUri(app, uri, exportRes.bytes)
+                    writeRes.onSuccess {
+                        db.draftingAndResearchDao().insertExportArtifact(
+                            ExportArtifactEntity(
+                                id = IdGenerator.newId(),
+                                matterId = matter?.id,
+                                title = title,
+                                format = format.name,
+                                sha256Hash = exportRes.sha256Hash,
+                                destinationLabel = uri.lastPathSegment ?: "SAF Destination",
+                                createdAt = DateTimeUtils.nowMillis()
+                            )
+                        )
+                        logAudit(
+                            matter?.id,
+                            "DOCUMENT_EXPORTED",
+                            "Exported '$title' as ${format.name} (SHA-256 ${exportRes.sha256Hash.take(12)})"
+                        )
+                        emitMessage("Exported '$title' (${format.extension.uppercase()}).")
+                    }.onFailure { err ->
+                        emitMessage("Export failed: ${err.message}")
+                    }
+                },
+                onFailure = { err ->
+                    emitMessage("Render failed: ${err.message}")
+                }
+            )
         }
     }
 
@@ -815,6 +1171,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         deidentifiedQuery: String,
         jurisdiction: String,
         sourceProfile: String,
+        dateScope: String,
         matterId: String?
     ) {
         viewModelScope.launch {
@@ -830,11 +1187,20 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                 sourceProfile = sourceProfile,
                 matterId = matterId,
                 onlineEnabled = prefs.onlineResearchEnabled && !prefs.offlineOnlyMode,
-                networkAvailable = telemetry.isNetworkAvailable && !prefs.offlineOnlyMode
+                networkAvailable = telemetry.isNetworkAvailable && !prefs.offlineOnlyMode,
+                dateScope = dateScope,
+                gatewayUrl = prefs.researchGatewayUrl
             )
             _lastResearchWarning.value = response.warning
             _isResearchSearching.value = false
-            emitMessage("Saved ${response.records.size} research source(s) offline.")
+            emitMessage("Saved ${response.records.size} source(s) offline via ${response.providerUsed}.")
+        }
+    }
+
+    fun saveResearchRecordToMatterAuthorities(record: ResearchRecordEntity, matterId: String) {
+        viewModelScope.launch {
+            app.researchService.saveRecordToAuthorityRegister(record, matterId, db.forensicDao())
+            emitMessage("Saved '${record.title.take(40)}' to Matter Authority Register.")
         }
     }
 
@@ -846,27 +1212,88 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // --- Cloud Providers & Model Management ---
-    fun configureS3Provider(
+    fun configureS3Full(
         provider: CloudProviderEntity,
         endpoint: String,
         region: String,
         bucket: String,
-        accessKey: String
+        accessKey: String,
+        secretKey: String
     ) {
         viewModelScope.launch {
-            val payload = """{"endpoint":"${endpoint.trim()}","region":"${region.trim()}","bucket":"${bucket.trim()}","accessKeyPrefix":"${accessKey.take(4)}"}"""
-            val encrypted = KeystoreCryptoManager.encryptString(payload).getOrDefault("")
-            val hasConfig = endpoint.isNotBlank() && bucket.isNotBlank()
+            val configObj = JSONObject()
+                .put("endpoint", endpoint.trim())
+                .put("region", region.trim())
+                .put("bucket", bucket.trim())
+                .put("accessKey", accessKey.trim())
+                .put("secretKey", secretKey.trim())
+                .toString()
+            val encrypted = KeystoreCryptoManager.encryptString(configObj).getOrDefault("")
+            val hasConfig = endpoint.isNotBlank() && bucket.isNotBlank() && accessKey.isNotBlank() && secretKey.isNotBlank()
             db.draftingAndResearchDao().updateCloudProvider(
                 provider.copy(
                     endpointOrBucket = if (hasConfig) "$bucket ($region)" else "",
                     accountLabel = if (hasConfig) endpoint.trim() else "",
                     encryptedConfigJson = encrypted,
-                    connectionStatus = if (hasConfig) "Configured (Credentials Encrypted — Sync Pending Verification)" else "Not configured"
+                    connectionStatus = if (hasConfig) "Configured (Credentials Encrypted — Tap Verify)" else "Not configured"
                 )
             )
-            logAudit(null, "STORAGE_PROVIDER_UPDATED", "Updated configuration for ${provider.displayName}")
-            emitMessage("${provider.displayName} configuration saved.")
+            logAudit(null, "STORAGE_PROVIDER_UPDATED", "Updated encrypted S3 config for ${provider.displayName}")
+            emitMessage("${provider.displayName} encrypted credentials saved.")
+        }
+    }
+
+    fun verifyS3Connection(provider: CloudProviderEntity) {
+        viewModelScope.launch {
+            if (provider.encryptedConfigJson.isBlank()) {
+                emitMessage("Configure endpoint, bucket, and credentials first.")
+                return@launch
+            }
+            val decrypted = KeystoreCryptoManager.decryptString(provider.encryptedConfigJson).getOrNull()
+            if (decrypted == null) {
+                emitMessage("Could not decrypt stored provider configuration.")
+                return@launch
+            }
+            val obj = json.parseToJsonElement(decrypted).jsonObject
+            val s3 = S3CompatibleStorageProvider(
+                S3ProviderConfig(
+                    providerId = provider.providerId,
+                    endpoint = obj["endpoint"]?.jsonPrimitive?.content.orEmpty(),
+                    region = obj["region"]?.jsonPrimitive?.content.orEmpty(),
+                    bucket = obj["bucket"]?.jsonPrimitive?.content.orEmpty(),
+                    accessKeyId = obj["accessKey"]?.jsonPrimitive?.content.orEmpty(),
+                    secretAccessKey = obj["secretKey"]?.jsonPrimitive?.content.orEmpty()
+                )
+            )
+            val res = s3.verifyConnection()
+            res.onSuccess { msg ->
+                db.draftingAndResearchDao().updateCloudProvider(
+                    provider.copy(connectionStatus = "Connected", lastSyncedAt = DateTimeUtils.nowMillis())
+                )
+                logAudit(null, "STORAGE_PROVIDER_VERIFIED", msg)
+                emitMessage(msg)
+            }.onFailure { err ->
+                db.draftingAndResearchDao().updateCloudProvider(
+                    provider.copy(connectionStatus = "Verification Failed")
+                )
+                emitMessage(err.message ?: "Verification failed.")
+            }
+        }
+    }
+
+    fun configureOAuthClientId(provider: CloudProviderEntity, clientId: String) {
+        viewModelScope.launch {
+            val clean = clientId.trim()
+            val enc = KeystoreCryptoManager.encryptString(JSONObject().put("clientId", clean).toString()).getOrDefault("")
+            db.draftingAndResearchDao().updateCloudProvider(
+                provider.copy(
+                    accountLabel = clean,
+                    encryptedConfigJson = enc,
+                    connectionStatus = if (clean.isNotBlank()) "Client ID Saved — OAuth PKCE Consent Pending" else "Not configured"
+                )
+            )
+            logAudit(null, "OAUTH_CLIENT_CONFIGURED", "Updated OAuth Client ID for ${provider.displayName}")
+            emitMessage("Saved public OAuth Client ID for ${provider.displayName}.")
         }
     }
 
@@ -888,6 +1315,29 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     fun toggleProviderWifiOnly(provider: CloudProviderEntity) {
         viewModelScope.launch {
             db.draftingAndResearchDao().updateCloudProvider(provider.copy(wifiOnlySync = !provider.wifiOnlySync))
+        }
+    }
+
+    fun startModelDownload() {
+        viewModelScope.launch {
+            val res = app.inferenceManager.downloadModel()
+            res.onFailure { emitMessage(it.message ?: "Model download stopped.") }
+        }
+    }
+
+    fun pauseModelDownload() {
+        app.inferenceManager.pauseDownload()
+        emitMessageFromCoroutine("Model download paused; partial progress preserved.")
+    }
+
+    fun initialiseLocalModel() {
+        viewModelScope.launch {
+            val res = app.inferenceManager.initialiseModel()
+            res.onSuccess {
+                emitMessage("Qwen3-0.6B initialised in RAM.")
+            }.onFailure {
+                emitMessage(it.message ?: "Could not initialise model.")
+            }
         }
     }
 

@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -58,6 +60,7 @@ import com.askdube.core.database.DraftApprovalStatus
 import com.askdube.core.database.DraftEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.drafting.DraftQaAnalyzer
+import com.askdube.core.drafting.ExportFormat
 import com.askdube.core.drafting.LegalTemplateCatalog
 import com.askdube.core.drafting.LegalTemplateDescriptor
 import com.askdube.core.forensics.ForensicAuditSummary
@@ -102,7 +105,7 @@ fun ForensicsScreen(
     var includeContradictions by remember { mutableStateOf(true) }
 
     Scaffold(
-        topBar = { AskDubeTopBar(title = "Forensic Investigation", subtitle = "On-Device Deterministic Audit", onBack = onBack) }
+        topBar = { AskDubeTopBar(title = "Forensic Investigation", subtitle = "9-Stage On-Device Audit Engine", onBack = onBack) }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -184,14 +187,14 @@ fun ForensicsScreen(
                             ScopeToggleRow("Extract Chronology Events", includeChrono) { includeChrono = it }
                             ScopeToggleRow("Reconcile Financial Amounts (ZAR)", includeFinancials) { includeFinancials = it }
                             ScopeToggleRow("Extract Obligations & Deadlines", includeObligations) { includeObligations = it }
-                            ScopeToggleRow("Flag Contradiction Candidates", includeContradictions) { includeContradictions = it }
+                            ScopeToggleRow("Flag Contradictions, Admissions & SA Citations", includeContradictions) { includeContradictions = it }
                         }
                     }
                 }
 
                 item {
                     PrimaryNavyButton(
-                        text = "Start Forensic Audit",
+                        text = "Start 9-Stage Forensic Audit",
                         icon = Icons.Default.FactCheck,
                         enabled = selectedMatterId != null && selectedDocIds.isNotEmpty() && !isRunning,
                         onClick = {
@@ -213,11 +216,14 @@ fun ForensicsScreen(
                         ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Latest Audit Outcome", style = MaterialTheme.typography.titleMedium)
+                                StatusBadge("Workflow Stages Logged: ${summary.workflowStepsRecorded}/9", BadgeTone.SUCCESS)
                                 Text("Documents scanned: ${summary.documentsScanned}")
                                 Text("Chronology events added: ${summary.chronologyEventsAdded}")
                                 Text("Evidence register items: ${summary.evidenceItemsAdded}")
                                 Text("Obligations extracted: ${summary.obligationsAdded}")
                                 Text("ZAR financial entries: ${summary.financialEntriesAdded}")
+                                Text("Admissions / denials / privilege items: ${summary.admissionsAdded}")
+                                Text("SA legal authorities extracted: ${summary.authoritiesAdded}")
                                 Text("Contradiction candidates: ${summary.contradictionsFlagged}")
                                 summary.warnings.forEach { w ->
                                     Text("Warning: $w", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -261,30 +267,47 @@ fun DraftingScreen(
     onSaveDraft: (DraftEntity, String, String, String, String) -> Unit,
     onApproveDraft: (DraftEntity) -> Unit,
     onDeleteDraft: (DraftEntity) -> Unit,
-    onExportDraft: (Uri, String, String) -> Unit
+    onExportFormatted: (Uri, String, String, ExportFormat, MatterEntity?) -> Unit
 ) {
     var editingDraft by remember { mutableStateOf<DraftEntity?>(null) }
     var showNewDraftSheet by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf("All") }
+
+    val categories = remember {
+        listOf("All") + LegalTemplateCatalog.templates.map { it.category }.distinct()
+    }
+    val filteredTemplates = remember(selectedCategory) {
+        if (selectedCategory == "All") LegalTemplateCatalog.templates
+        else LegalTemplateCatalog.templates.filter { it.category == selectedCategory }
+    }
 
     editingDraft?.let { draft ->
         DraftEditorScreen(
             draft = draft,
+            activeMatter = matters.firstOrNull { it.id == draft.matterId } ?: activeMatter,
             onBack = { editingDraft = null },
             onSave = { t, b, c, cn ->
                 onSaveDraft(draft, t, b, c, cn)
-                editingDraft = draft.copy(title = t, bodyMarkdown = b, forumOrCourt = c, caseNumber = cn, approvalStatus = DraftApprovalStatus.DRAFT.name)
+                editingDraft = draft.copy(
+                    title = t,
+                    bodyMarkdown = b,
+                    forumOrCourt = c,
+                    caseNumber = cn,
+                    approvalStatus = DraftApprovalStatus.DRAFT.name,
+                    versionNumber = draft.versionNumber + 1
+                )
             },
             onApprove = {
                 onApproveDraft(draft)
                 editingDraft = draft.copy(approvalStatus = DraftApprovalStatus.APPROVED.name)
             },
-            onExport = { uri, content -> onExportDraft(uri, content, draft.title) }
+            onExportFormatted = onExportFormatted
         )
         return
     }
 
     Scaffold(
-        topBar = { AskDubeTopBar(title = "Drafting Studio", subtitle = "${drafts.size} drafts", onBack = onBack) },
+        topBar = { AskDubeTopBar(title = "Drafting Studio", subtitle = "${drafts.size} drafts • ${LegalTemplateCatalog.templates.size} templates", onBack = onBack) },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showNewDraftSheet = true },
@@ -343,8 +366,23 @@ fun DraftingScreen(
                 }
             }
 
-            item { SectionHeader("South African Drafting Templates") }
-            items(LegalTemplateCatalog.templates, key = { it.id }) { tmpl ->
+            item { SectionHeader("South African Drafting Templates (${filteredTemplates.size})") }
+            item {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    categories.forEach { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(cat) }
+                        )
+                    }
+                }
+            }
+
+            items(filteredTemplates, key = { it.id }) { tmpl ->
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -354,7 +392,12 @@ fun DraftingScreen(
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(tmpl.title, fontWeight = FontWeight.SemiBold)
-                        Text(tmpl.category, style = MaterialTheme.typography.labelMedium, color = PrimaryNavy)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(tmpl.category, style = MaterialTheme.typography.labelMedium, color = PrimaryNavy)
+                            if (tmpl.isSeedUnverified) {
+                                StatusBadge("Unverified Seed — Verify Before Use", BadgeTone.WARNING)
+                            }
+                        }
                         Text(tmpl.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -375,13 +418,13 @@ fun DraftingScreen(
             ) {
                 Text("Create Legal Draft", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(customTitle, { customTitle = it }, label = { Text("Draft Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Text("Template", style = MaterialTheme.typography.labelLarge)
+                Text("Template (${LegalTemplateCatalog.templates.size} available)", style = MaterialTheme.typography.labelLarge)
                 LegalTemplateCatalog.templates.forEach { t ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { selectedTemplate = t }
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         FilterChip(selected = selectedTemplate.id == t.id, onClick = { selectedTemplate = t }, label = { Text(t.title) })
@@ -400,25 +443,33 @@ fun DraftingScreen(
 @Composable
 private fun DraftEditorScreen(
     draft: DraftEntity,
+    activeMatter: MatterEntity?,
     onBack: () -> Unit,
     onSave: (String, String, String, String) -> Unit,
     onApprove: () -> Unit,
-    onExport: (Uri, String) -> Unit
+    onExportFormatted: (Uri, String, String, ExportFormat, MatterEntity?) -> Unit
 ) {
     var title by remember(draft.id) { mutableStateOf(draft.title) }
     var body by remember(draft.id) { mutableStateOf(draft.bodyMarkdown) }
     var court by remember(draft.id) { mutableStateOf(draft.forumOrCourt) }
     var caseNo by remember(draft.id) { mutableStateOf(draft.caseNumber) }
     var showApproveConfirm by remember { mutableStateOf(false) }
+    var showFindReplace by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var replaceQuery by remember { mutableStateOf("") }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var pendingFormat by remember { mutableStateOf(ExportFormat.PDF) }
 
     val qa = remember(title, body, court, caseNo) {
         DraftQaAnalyzer.analyze(draft.copy(title = title, bodyMarkdown = body, forumOrCourt = court, caseNumber = caseNo))
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/markdown")
+        contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
-        if (uri != null) onExport(uri, body)
+        if (uri != null) {
+            onExportFormatted(uri, title, body, pendingFormat, activeMatter)
+        }
     }
 
     Scaffold(
@@ -428,7 +479,10 @@ private fun DraftEditorScreen(
                 subtitle = if (draft.approvalStatus == DraftApprovalStatus.APPROVED.name) "Approved" else "Draft — Not Approved",
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { exportLauncher.launch("${title.replace(" ", "_")}.md") }) {
+                    IconButton(onClick = { showFindReplace = !showFindReplace }) {
+                        Icon(Icons.Default.FindReplace, contentDescription = "Find and replace")
+                    }
+                    IconButton(onClick = { showExportDialog = true }) {
                         Icon(Icons.Default.Download, contentDescription = "Export draft")
                     }
                 }
@@ -447,6 +501,38 @@ private fun DraftEditorScreen(
                 label = if (draft.approvalStatus == DraftApprovalStatus.APPROVED.name) "Approved" else "Draft — Not Approved for Filing or Delivery",
                 tone = if (draft.approvalStatus == DraftApprovalStatus.APPROVED.name) BadgeTone.SUCCESS else BadgeTone.WARNING
             )
+
+            if (showFindReplace) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Find & Replace", style = MaterialTheme.typography.labelLarge)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(findQuery, { findQuery = it }, label = { Text("Find") }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(replaceQuery, { replaceQuery = it }, label = { Text("Replace") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val matchCount = if (findQuery.isNotEmpty()) body.windowed(findQuery.length).count { it.equals(findQuery, ignoreCase = true) } else 0
+                            Text("$matchCount match(es)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.align(Alignment.CenterVertically))
+                            TextButton(
+                                enabled = findQuery.isNotEmpty() && matchCount > 0,
+                                onClick = {
+                                    val idx = body.indexOf(findQuery, ignoreCase = true)
+                                    if (idx >= 0) {
+                                        body = body.replaceRange(idx, idx + findQuery.length, replaceQuery)
+                                    }
+                                }
+                            ) { Text("Replace Next") }
+                            TextButton(
+                                enabled = findQuery.isNotEmpty() && matchCount > 0,
+                                onClick = {
+                                    body = body.replace(findQuery, replaceQuery, ignoreCase = true)
+                                }
+                            ) { Text("Replace All") }
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(title, { title = it }, label = { Text("Document Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(court, { court = it }, label = { Text("Court / Forum") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -492,6 +578,45 @@ private fun DraftEditorScreen(
                 )
             }
         }
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("Choose Export Format") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Export '${title}' via Android Storage Access Framework with SHA-256 verification:")
+                    ExportFormat.entries.forEach { fmt ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { pendingFormat = fmt },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = pendingFormat == fmt,
+                                onClick = { pendingFormat = fmt },
+                                label = { Text(fmt.displayName) }
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) { Text("Cancel") }
+            },
+            confirmButton = {
+                PrimaryNavyButton(
+                    text = "Export .${pendingFormat.extension}",
+                    onClick = {
+                        showExportDialog = false
+                        val safeName = title.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "AskDube_Draft" }
+                        exportLauncher.launch("${safeName}.${pendingFormat.extension}")
+                    }
+                )
+            }
+        )
     }
 
     if (showApproveConfirm) {

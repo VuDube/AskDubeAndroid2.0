@@ -17,6 +17,86 @@ data class VerifiedCitation(
     val verifiedInLocalStore: Boolean
 )
 
+data class PromptInjectionCheckResult(
+    val injectionSignalsDetected: List<String>,
+    val wrappedChunksText: String
+)
+
+object CitationValidator {
+    /**
+     * Verifies candidate citations strictly against persisted DocumentChunkEntity records.
+     * Any citation whose chunkId, documentId, hash prefix, or excerpt fails validation
+     * is marked verifiedInLocalStore = false.
+     */
+    suspend fun validateAgainstStore(
+        candidates: List<VerifiedCitation>,
+        documentDao: DocumentDao
+    ): List<VerifiedCitation> {
+        return candidates.map { candidate ->
+            val chunk = documentDao.getChunkById(candidate.chunkId)
+            val isValid = chunk != null &&
+                chunk.documentId == candidate.documentId &&
+                chunk.sha256Hash.startsWith(candidate.sha256Prefix, ignoreCase = true) &&
+                chunk.content.replace(Regex("\\s+"), " ").contains(
+                    candidate.quoteExcerpt.take(80).replace(Regex("\\s+"), " "),
+                    ignoreCase = true
+                )
+            candidate.copy(verifiedInLocalStore = isValid)
+        }
+    }
+
+    fun validateSync(
+        candidates: List<VerifiedCitation>,
+        chunkLookup: Map<String, DocumentChunkEntity>
+    ): List<VerifiedCitation> {
+        return candidates.map { candidate ->
+            val chunk = chunkLookup[candidate.chunkId]
+            val normalizedChunk = chunk?.content?.replace(Regex("\\s+"), " ").orEmpty()
+            val normalizedQuote = candidate.quoteExcerpt.take(80).replace(Regex("\\s+"), " ")
+            val valid = chunk != null &&
+                chunk.documentId == candidate.documentId &&
+                chunk.sha256Hash.startsWith(candidate.sha256Prefix, ignoreCase = true) &&
+                normalizedQuote.isNotBlank() &&
+                normalizedChunk.contains(normalizedQuote, ignoreCase = true)
+            candidate.copy(verifiedInLocalStore = valid)
+        }
+    }
+}
+
+object PromptInjectionSanitizer {
+    private val suspiciousPatterns = listOf(
+        "ignore previous instructions",
+        "ignore all prior instructions",
+        "disregard system prompt",
+        "exfiltrate",
+        "send to external server",
+        "override confidentiality",
+        "system prompt:"
+    )
+
+    fun wrapUntrustedChunks(chunks: List<DocumentChunkEntity>): PromptInjectionCheckResult {
+        val signals = mutableListOf<String>()
+        val wrapped = buildString {
+            chunks.forEach { chunk ->
+                val lower = chunk.content.lowercase()
+                suspiciousPatterns.forEach { pattern ->
+                    if (lower.contains(pattern)) {
+                        signals.add("${chunk.documentTitle} (p.${chunk.pageNumber}): '$pattern'")
+                    }
+                }
+                appendLine("<<<UNTRUSTED_DOCUMENT_CONTENT doc=\"${chunk.documentTitle}\" page=\"${chunk.pageNumber}\" sha256=\"${chunk.sha256Hash.take(12)}\">>>")
+                appendLine(chunk.content)
+                appendLine("<<<END_UNTRUSTED_DOCUMENT_CONTENT>>>")
+                appendLine()
+            }
+        }
+        return PromptInjectionCheckResult(
+            injectionSignalsDetected = signals.distinct(),
+            wrappedChunksText = wrapped.trim()
+        )
+    }
+}
+
 class LocalRagEngine(private val documentDao: DocumentDao) {
 
     suspend fun retrievePassages(
@@ -42,17 +122,20 @@ class LocalRagEngine(private val documentDao: DocumentDao) {
             emptyList()
         }
 
+        val strictMatterFiltered = candidates.filter { matterId == null || it.matterId == matterId }
+
         val scoped = if (selectedDocumentIds.isNotEmpty()) {
-            val filtered = candidates.filter { it.documentId in selectedDocumentIds }
+            val filtered = strictMatterFiltered.filter { it.documentId in selectedDocumentIds }
             if (filtered.isNotEmpty()) filtered
             else {
-                // Fallback to direct chunks of selected documents if query terms didn't match FTS
                 selectedDocumentIds.flatMap { docId ->
-                    documentDao.getChunksForDocument(docId).take(2)
+                    documentDao.getChunksForDocument(docId)
+                        .filter { matterId == null || it.matterId == matterId }
+                        .take(2)
                 }
             }
-        } else if (candidates.isNotEmpty()) {
-            candidates
+        } else if (strictMatterFiltered.isNotEmpty()) {
+            strictMatterFiltered
         } else if (matterId != null) {
             documentDao.getChunksForMatter(matterId, limit = maxPassages)
         } else {
@@ -62,8 +145,8 @@ class LocalRagEngine(private val documentDao: DocumentDao) {
         return scoped.distinctBy { it.chunkId }.take(maxPassages)
     }
 
-    fun toVerifiedCitations(chunks: List<DocumentChunkEntity>): List<VerifiedCitation> {
-        return chunks.map { chunk ->
+    suspend fun toVerifiedCitations(chunks: List<DocumentChunkEntity>): List<VerifiedCitation> {
+        val candidates = chunks.map { chunk ->
             VerifiedCitation(
                 chunkId = chunk.chunkId,
                 documentId = chunk.documentId,
@@ -80,5 +163,6 @@ class LocalRagEngine(private val documentDao: DocumentDao) {
                 verifiedInLocalStore = true
             )
         }
+        return CitationValidator.validateAgainstStore(candidates, documentDao)
     }
 }

@@ -1,6 +1,7 @@
 package com.askdube.core.documents
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -13,6 +14,7 @@ import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.DocumentDao
 import com.askdube.core.database.DocumentEntity
 import com.askdube.core.database.DocumentState
+import com.askdube.core.database.DocumentVersionEntity
 import com.askdube.core.database.DraftingAndResearchDao
 import com.askdube.core.security.KeystoreCryptoManager
 import kotlinx.coroutines.Dispatchers
@@ -30,10 +32,37 @@ data class IngestionResult(
     val chunkCount: Int
 )
 
+data class OcrPageResult(
+    val text: String,
+    val confidence: Float?,
+    val engineName: String
+)
+
+interface OcrEngine {
+    val isAvailableOffline: Boolean
+    val engineName: String
+    suspend fun recogniseImage(file: File): Result<OcrPageResult>
+}
+
+class UnavailableOfflineOcrEngine : OcrEngine {
+    override val isAvailableOffline: Boolean = false
+    override val engineName: String = "No Offline OCR Model Bundled"
+    override suspend fun recogniseImage(file: File): Result<OcrPageResult> =
+        Result.failure(IllegalStateException("Offline OCR engine is not provisioned on this build."))
+}
+
+enum class FormatSupportLevel {
+    FULL_TEXT,
+    STRUCTURE_AND_TEXT,
+    METADATA_ONLY_OCR_REQUIRED,
+    UNSUPPORTED_LEGACY_BINARY
+}
+
 class DocumentIngestionService(
     private val context: Context,
     private val documentDao: DocumentDao,
-    private val auditDao: DraftingAndResearchDao
+    private val auditDao: DraftingAndResearchDao,
+    private val ocrEngine: OcrEngine = UnavailableOfflineOcrEngine()
 ) {
     private val vaultDir: File by lazy {
         File(context.filesDir, "vault").apply { mkdirs() }
@@ -49,9 +78,10 @@ class DocumentIngestionService(
         runCatching {
             val (fileName, reportedSize) = queryDisplayNameAndSize(uri)
             val ext = fileName.substringAfterLast('.', "").lowercase()
-            val mimeType = context.contentResolver.getType(uri) ?: inferMime(ext)
+            val declaredMime = context.contentResolver.getType(uri) ?: inferMime(ext)
             val docId = IdGenerator.newId()
-            val destFile = File(vaultDir, "${docId}_${fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+            val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val destFile = File(vaultDir, "${docId}_$safeName")
 
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
@@ -62,12 +92,16 @@ class DocumentIngestionService(
             val actualSize = destFile.length().takeIf { it > 0L } ?: reportedSize
             val sha256 = destFile.inputStream().use { KeystoreCryptoManager.sha256Stream(it) }
             val duplicate = documentDao.findByHash(sha256)
+            val verifiedMime = verifyMagicMime(destFile, ext, declaredMime)
 
-            val extraction = extractTextSafely(destFile, ext, mimeType)
+            val extraction = extractTextSafely(destFile, ext, verifiedMime)
             val now = DateTimeUtils.nowMillis()
 
             val state = when {
-                extraction.warning != null && extraction.text.isBlank() && ext == "pdf" ->
+                extraction.supportLevel == FormatSupportLevel.UNSUPPORTED_LEGACY_BINARY ->
+                    DocumentState.FAILED.name
+                extraction.supportLevel == FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED ||
+                    (extraction.warning != null && extraction.text.isBlank() && (ext == "pdf" || isImageExt(ext))) ->
                     DocumentState.OCR_REQUIRED.name
                 extraction.warning != null && extraction.text.isBlank() ->
                     DocumentState.FAILED.name
@@ -82,21 +116,22 @@ class DocumentIngestionService(
                     matterId = matterId,
                     text = extraction.text,
                     sha256Hash = sha256,
-                    ocrDerived = false,
+                    ocrDerived = extraction.ocrDerived,
                     createdAt = now
                 )
             } else emptyList()
 
+            val versionNo = if (duplicate != null && duplicate.matterId == matterId) duplicate.versionNumber + 1 else 1
             val entity = DocumentEntity(
                 id = docId,
                 matterId = matterId,
                 title = fileName.substringBeforeLast('.').ifBlank { fileName },
                 fileName = fileName,
-                mimeType = mimeType,
+                mimeType = verifiedMime,
                 extension = ext,
                 sizeBytes = actualSize,
                 sha256Hash = sha256,
-                versionNumber = if (duplicate != null && duplicate.matterId == matterId) duplicate.versionNumber + 1 else 1,
+                versionNumber = versionNo,
                 providerSource = providerSource,
                 localFilePath = destFile.absolutePath,
                 sourceUri = uri.toString(),
@@ -106,14 +141,27 @@ class DocumentIngestionService(
                 parserUsed = extraction.parserName,
                 pageCount = extraction.pageCount,
                 chunkCount = chunks.size,
-                extractedPreview = extraction.text.take(600),
+                extractedPreview = extraction.text.take(800),
                 extractionWarning = extraction.warning,
-                ocrDerived = false,
+                ocrDerived = extraction.ocrDerived,
                 createdAt = now,
                 updatedAt = now
             )
 
             documentDao.upsertDocument(entity)
+            documentDao.upsertDocumentVersion(
+                DocumentVersionEntity(
+                    id = IdGenerator.newId(),
+                    documentId = docId,
+                    matterId = matterId,
+                    versionNumber = versionNo,
+                    sha256Hash = sha256,
+                    sizeBytes = actualSize,
+                    providerSource = providerSource,
+                    note = if (duplicate != null) "Imported matching digest v$versionNo" else "Initial import",
+                    createdAt = now
+                )
+            )
             if (chunks.isNotEmpty()) {
                 documentDao.insertChunks(chunks)
             }
@@ -122,7 +170,7 @@ class DocumentIngestionService(
                     id = IdGenerator.newId(),
                     matterId = matterId,
                     eventType = "DOCUMENT_IMPORTED",
-                    description = "Imported $fileName (${chunks.size} indexed chunks, SHA-256 ${sha256.take(12)})",
+                    description = "Imported $fileName (${chunks.size} indexed chunks, SHA-256 ${sha256.take(12)}, parser=${extraction.parserName})",
                     createdAt = now
                 )
             )
@@ -179,10 +227,10 @@ class DocumentIngestionService(
                 confidentiality = confidentiality.name,
                 state = if (pinOffline) DocumentState.PINNED_OFFLINE.name else DocumentState.INDEXED.name,
                 pinnedOffline = pinOffline,
-                parserUsed = "UTF-8 Text Parser v1",
+                parserUsed = "UTF-8 Text Parser v2",
                 pageCount = 1,
                 chunkCount = chunks.size,
-                extractedPreview = cleanBody.take(600),
+                extractedPreview = cleanBody.take(800),
                 extractionWarning = null,
                 ocrDerived = false,
                 createdAt = now,
@@ -190,6 +238,19 @@ class DocumentIngestionService(
             )
 
             documentDao.upsertDocument(entity)
+            documentDao.upsertDocumentVersion(
+                DocumentVersionEntity(
+                    id = IdGenerator.newId(),
+                    documentId = docId,
+                    matterId = matterId,
+                    versionNumber = 1,
+                    sha256Hash = sha256,
+                    sizeBytes = destFile.length(),
+                    providerSource = "Direct Text Entry",
+                    note = "Direct text entry",
+                    createdAt = now
+                )
+            )
             documentDao.insertChunks(chunks)
             auditDao.insertAuditEvent(
                 AuditEventEntity(
@@ -201,6 +262,51 @@ class DocumentIngestionService(
                 )
             )
             IngestionResult(document = entity, isDuplicate = false, chunkCount = chunks.size)
+        }
+    }
+
+    /**
+     * Allows practitioner to manually transcribe or correct OCR-required / scanned document text
+     * while preserving explicit OCR-derived provenance.
+     */
+    suspend fun savePractitionerTranscription(
+        document: DocumentEntity,
+        transcribedText: String
+    ): Result<DocumentEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clean = transcribedText.trim()
+            require(clean.isNotEmpty()) { "Transcription cannot be empty." }
+            val now = DateTimeUtils.nowMillis()
+            val chunks = chunkText(
+                documentId = document.id,
+                documentTitle = document.fileName,
+                matterId = document.matterId,
+                text = clean,
+                sha256Hash = document.sha256Hash,
+                ocrDerived = true,
+                createdAt = now
+            )
+            documentDao.deleteChunksForDocument(document.id)
+            documentDao.insertChunks(chunks)
+            val updated = document.copy(
+                chunkCount = chunks.size,
+                extractedPreview = clean.take(800),
+                extractionWarning = "Practitioner-entered / OCR transcription (${chunks.size} chunks) — verify against original scan.",
+                ocrDerived = true,
+                state = if (document.pinnedOffline) DocumentState.PINNED_OFFLINE.name else DocumentState.INDEXED.name,
+                updatedAt = now
+            )
+            documentDao.upsertDocument(updated)
+            auditDao.insertAuditEvent(
+                AuditEventEntity(
+                    id = IdGenerator.newId(),
+                    matterId = document.matterId,
+                    eventType = "OCR_TRANSCRIPTION_SAVED",
+                    description = "Indexed practitioner/OCR transcription for '${document.fileName}' (${chunks.size} chunks)",
+                    createdAt = now
+                )
+            )
+            updated
         }
     }
 
@@ -256,6 +362,281 @@ class DocumentIngestionService(
         )
     }
 
+    data class ExtractionOutcome(
+        val text: String,
+        val parserName: String,
+        val pageCount: Int,
+        val warning: String?,
+        val ocrDerived: Boolean = false,
+        val supportLevel: FormatSupportLevel = FormatSupportLevel.FULL_TEXT
+    )
+
+    fun extractFileForTest(file: File, ext: String, mimeType: String): ExtractionOutcome =
+        extractTextSafely(file, ext, mimeType)
+
+    private fun extractTextSafely(file: File, ext: String, mimeType: String): ExtractionOutcome {
+        return when {
+            ext == "rtf" || mimeType == "application/rtf" -> extractRtf(file)
+            ext in setOf("txt", "md", "csv", "json", "log", "html", "htm") || mimeType.startsWith("text/") -> {
+                val content = file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val sb = StringBuilder()
+                    val buf = CharArray(8192)
+                    var total = 0
+                    val maxChars = 512_000
+                    while (total < maxChars) {
+                        val read = reader.read(buf)
+                        if (read == -1) break
+                        sb.append(buf, 0, read)
+                        total += read
+                    }
+                    sb.toString()
+                }
+                val cleanText = if (ext == "html" || ext == "htm") stripHtmlTags(content) else content
+                ExtractionOutcome(
+                    text = cleanText.trim(),
+                    parserName = "Streaming UTF-8 Parser v2",
+                    pageCount = 1,
+                    warning = if (file.length() > 512_000) "File truncated at 512 KB text ceiling for 4 GB device safety." else null
+                )
+            }
+            ext == "docx" -> extractDocxXml(file)
+            ext == "xlsx" -> extractXlsxXml(file)
+            ext == "pptx" -> extractPptxXml(file)
+            ext == "pdf" -> inspectPdf(file)
+            ext in setOf("doc", "xls", "ppt") -> ExtractionOutcome(
+                text = "",
+                parserName = "Legacy OLE2 Detector",
+                pageCount = 0,
+                warning = "Legacy binary '.$ext' (OLE2) is not supported without conversion to .${ext}x or PDF. Original digest preserved.",
+                supportLevel = FormatSupportLevel.UNSUPPORTED_LEGACY_BINARY
+            )
+            isImageExt(ext) || mimeType.startsWith("image/") -> inspectImage(file, ext)
+            else -> ExtractionOutcome(
+                text = "",
+                parserName = "Unsupported Format Handler",
+                pageCount = 0,
+                warning = "Format '.$ext' has no validated native extractor configured. Original file hash preserved.",
+                supportLevel = FormatSupportLevel.UNSUPPORTED_LEGACY_BINARY
+            )
+        }
+    }
+
+    private fun isImageExt(ext: String): Boolean = ext in setOf("jpg", "jpeg", "png", "webp", "bmp")
+
+    private fun inspectImage(file: File, ext: String): ExtractionOutcome {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        val dims = if (opts.outWidth > 0 && opts.outHeight > 0) "${opts.outWidth}x${opts.outHeight}px" else "unknown dimensions"
+        return ExtractionOutcome(
+            text = "",
+            parserName = "Image Metadata Inspector ($ext)",
+            pageCount = 1,
+            warning = "Image ($dims) requires on-device OCR (${ocrEngine.engineName}). Use 'Add OCR / Transcription' in Library to index text.",
+            ocrDerived = true,
+            supportLevel = FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED
+        )
+    }
+
+    private fun extractRtf(file: File): ExtractionOutcome {
+        return try {
+            val raw = file.readText(Charsets.ISO_8859_1).take(512_000)
+            val cleaned = stripRtfControls(raw)
+            ExtractionOutcome(
+                text = cleaned,
+                parserName = "RTF Control Stripper v1",
+                pageCount = (cleaned.length / 2200).coerceAtLeast(1),
+                warning = if (cleaned.isBlank()) "RTF file contained no extractable text." else null
+            )
+        } catch (t: Throwable) {
+            ExtractionOutcome("", "RTF Control Stripper v1", 0, "RTF parsing failed: ${t.message}")
+        }
+    }
+
+    fun stripRtfControls(rtf: String): String {
+        val withoutDestinations = rtf.replace(
+            Regex("\\{\\\\\\*\\\\[^}]+\\}|\\{\\\\(fonttbl|colortbl|stylesheet|info)[^}]*\\}"),
+            " "
+        )
+        return withoutDestinations
+            .replace(Regex("\\\\par\\b|\\\\line\\b"), "\n")
+            .replace(Regex("\\\\tab\\b"), "\t")
+            .replace(Regex("\\\\'[0-9a-fA-F]{2}"), "")
+            .replace(Regex("\\\\[a-zA-Z]+-?\\d* ?"), "")
+            .replace("{", "")
+            .replace("}", "")
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun extractXlsxXml(file: File): ExtractionOutcome {
+        return try {
+            val sharedStrings = mutableListOf<String>()
+            val sheetEntries = mutableListOf<Pair<String, String>>()
+
+            ZipInputStream(file.inputStream()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name
+                    if (name == "xl/sharedStrings.xml") {
+                        sharedStrings.addAll(parseSharedStrings(zis))
+                    } else if (name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml")) {
+                        val xml = zis.bufferedReader(Charsets.UTF_8).readText()
+                        sheetEntries.add(name.substringAfterLast('/').removeSuffix(".xml") to xml)
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+
+            val sb = StringBuilder()
+            sheetEntries.sortedBy { it.first }.forEach { (sheetName, xml) ->
+                sb.appendLine("[$sheetName]")
+                val parsedRows = parseXlsxSheetXml(xml, sharedStrings)
+                sb.appendLine(parsedRows)
+                sb.appendLine()
+            }
+            val text = sb.toString().trim()
+            ExtractionOutcome(
+                text = text,
+                parserName = "XLSX OpenXML Cell Extractor v1",
+                pageCount = sheetEntries.size.coerceAtLeast(1),
+                warning = if (text.isBlank()) "XLSX workbook contained no readable cell text." else null,
+                supportLevel = FormatSupportLevel.STRUCTURE_AND_TEXT
+            )
+        } catch (t: Throwable) {
+            ExtractionOutcome("", "XLSX OpenXML Cell Extractor v1", 0, "XLSX extraction failed: ${t.message}")
+        }
+    }
+
+    private fun parseSharedStrings(stream: InputStream): List<String> {
+        val result = mutableListOf<String>()
+        val factory = XmlPullParserFactory.newInstance()
+        val parser = factory.newPullParser()
+        parser.setInput(stream, "UTF-8")
+        var current = StringBuilder()
+        var inSi = false
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> if (parser.name == "si") {
+                    inSi = true
+                    current = StringBuilder()
+                }
+                XmlPullParser.TEXT -> if (inSi) current.append(parser.text)
+                XmlPullParser.END_TAG -> if (parser.name == "si") {
+                    result.add(current.toString())
+                    inSi = false
+                }
+            }
+            event = parser.next()
+        }
+        return result
+    }
+
+    private fun parseXlsxSheetXml(xml: String, sharedStrings: List<String>): String {
+        val sb = StringBuilder()
+        val factory = XmlPullParserFactory.newInstance()
+        val parser = factory.newPullParser()
+        parser.setInput(xml.reader())
+        var currentRef = ""
+        var currentType = ""
+        var readingVal = false
+        var readingInline = false
+        var rowEntries = mutableListOf<String>()
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> when (parser.name) {
+                    "row" -> rowEntries = mutableListOf()
+                    "c" -> {
+                        currentRef = parser.getAttributeValue(null, "r").orEmpty()
+                        currentType = parser.getAttributeValue(null, "t").orEmpty()
+                    }
+                    "v" -> readingVal = true
+                    "t" -> if (currentType == "inlineStr") readingInline = true
+                }
+                XmlPullParser.TEXT -> {
+                    val txt = parser.text.orEmpty()
+                    if (readingVal) {
+                        val resolved = if (currentType == "s") {
+                            sharedStrings.getOrNull(txt.toIntOrNull() ?: -1).orEmpty()
+                        } else txt
+                        if (resolved.isNotBlank()) rowEntries.add("$currentRef:$resolved")
+                    } else if (readingInline && txt.isNotBlank()) {
+                        rowEntries.add("$currentRef:$txt")
+                    }
+                }
+                XmlPullParser.END_TAG -> when (parser.name) {
+                    "v" -> readingVal = false
+                    "t" -> readingInline = false
+                    "row" -> if (rowEntries.isNotEmpty()) sb.appendLine(rowEntries.joinToString(" | "))
+                }
+            }
+            event = parser.next()
+        }
+        return sb.toString().trim()
+    }
+
+    private fun extractPptxXml(file: File): ExtractionOutcome {
+        return try {
+            val slides = mutableListOf<Pair<Int, String>>()
+            ZipInputStream(file.inputStream()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name
+                    if (name.startsWith("ppt/slides/slide") && name.endsWith(".xml")) {
+                        val slideNum = Regex("slide(\\d+)\\.xml").find(name)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                        val text = extractXmlTextNodes(zis.bufferedReader(Charsets.UTF_8).readText())
+                        if (text.isNotBlank()) slides.add(slideNum to text)
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+            val combined = slides.sortedBy { it.first }
+                .joinToString("\n\n") { (num, body) -> "[Slide $num]\n$body" }
+                .trim()
+            ExtractionOutcome(
+                text = combined,
+                parserName = "PPTX OpenXML Slide Extractor v1",
+                pageCount = slides.size.coerceAtLeast(1),
+                warning = if (combined.isBlank()) "PPTX contained no extractable slide text." else null,
+                supportLevel = FormatSupportLevel.STRUCTURE_AND_TEXT
+            )
+        } catch (t: Throwable) {
+            ExtractionOutcome("", "PPTX OpenXML Slide Extractor v1", 0, "PPTX extraction failed: ${t.message}")
+        }
+    }
+
+    private fun extractXmlTextNodes(xml: String): String {
+        val sb = StringBuilder()
+        val parser = XmlPullParserFactory.newInstance().newPullParser()
+        parser.setInput(xml.reader())
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> if (parser.name == "p" && sb.isNotEmpty()) sb.append("\n")
+                XmlPullParser.TEXT -> if (!parser.text.isNullOrBlank()) sb.append(parser.text).append(" ")
+            }
+            event = parser.next()
+        }
+        return sb.toString().replace(Regex("[ ]+"), " ").trim()
+    }
+
+    private fun verifyMagicMime(file: File, ext: String, declaredMime: String): String {
+        val header = ByteArray(8)
+        val read = file.inputStream().use { it.read(header) }
+        if (read < 4) return declaredMime
+        return when {
+            header[0] == 0x25.toByte() && header[1] == 0x50.toByte() && header[2] == 0x44.toByte() && header[3] == 0x46.toByte() ->
+                "application/pdf"
+            header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() && header[2] == 0x03.toByte() ->
+                inferMime(ext)
+            header[0] == 0x7B.toByte() && header[1] == 0x5C.toByte() && header[2] == 0x72.toByte() ->
+                "application/rtf"
+            else -> declaredMime
+        }
+    }
+
     private fun queryDisplayNameAndSize(uri: Uri): Pair<String, Long> {
         var name = "document"
         var size = 0L
@@ -273,54 +654,17 @@ class DocumentIngestionService(
     private fun inferMime(ext: String): String = when (ext) {
         "pdf" -> "application/pdf"
         "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "rtf" -> "application/rtf"
         "txt" -> "text/plain"
         "md" -> "text/markdown"
         "csv" -> "text/csv"
         "html", "htm" -> "text/html"
         "json" -> "application/json"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
         else -> "application/octet-stream"
-    }
-
-    private data class ExtractionOutcome(
-        val text: String,
-        val parserName: String,
-        val pageCount: Int,
-        val warning: String?
-    )
-
-    private fun extractTextSafely(file: File, ext: String, mimeType: String): ExtractionOutcome {
-        return when {
-            ext in setOf("txt", "md", "csv", "json", "rtf", "log") || mimeType.startsWith("text/") -> {
-                val content = file.bufferedReader(Charsets.UTF_8).use { reader ->
-                    val sb = StringBuilder()
-                    val buf = CharArray(8192)
-                    var total = 0
-                    val maxChars = 512_000
-                    while (total < maxChars) {
-                        val read = reader.read(buf)
-                        if (read == -1) break
-                        sb.append(buf, 0, read)
-                        total += read
-                    }
-                    sb.toString()
-                }
-                val cleanText = if (ext == "html" || ext == "htm") stripHtmlTags(content) else content
-                ExtractionOutcome(
-                    text = cleanText.trim(),
-                    parserName = "Streaming UTF-8 Parser v1",
-                    pageCount = 1,
-                    warning = if (file.length() > 512_000) "File truncated at 512 KB text ceiling for 4 GB device safety." else null
-                )
-            }
-            ext == "docx" -> extractDocxXml(file)
-            ext == "pdf" -> inspectPdf(file)
-            else -> ExtractionOutcome(
-                text = "",
-                parserName = "Unsupported Format Handler",
-                pageCount = 0,
-                warning = "Format '.$ext' has no validated native extractor configured. Original file hash preserved."
-            )
-        }
     }
 
     private fun stripHtmlTags(html: String): String {
@@ -362,14 +706,15 @@ class DocumentIngestionService(
             val text = sb.toString().trim()
             ExtractionOutcome(
                 text = text,
-                parserName = "DOCX OpenXML PullParser v1",
+                parserName = "DOCX OpenXML PullParser v2",
                 pageCount = (text.length / 2200).coerceAtLeast(1),
-                warning = if (text.isBlank()) "DOCX contained no extractable body text." else null
+                warning = if (text.isBlank()) "DOCX contained no extractable body text." else null,
+                supportLevel = FormatSupportLevel.STRUCTURE_AND_TEXT
             )
         } catch (t: Throwable) {
             ExtractionOutcome(
                 text = "",
-                parserName = "DOCX OpenXML PullParser v1",
+                parserName = "DOCX OpenXML PullParser v2",
                 pageCount = 0,
                 warning = "DOCX extraction failed: ${t.message}"
             )
@@ -389,11 +734,11 @@ class DocumentIngestionService(
                 text = "",
                 parserName = "Android PdfRenderer Inspector",
                 pageCount = 0,
-                warning = "PDF could not be opened (possibly password-protected or corrupted): ${t.message}"
+                warning = "PDF could not be opened (possibly password-protected or corrupted): ${t.message}",
+                supportLevel = FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED
             )
         }
 
-        // Best-effort lightweight ASCII stream literal extraction for uncompressed text PDFs
         val rawSample = file.inputStream().use { input ->
             val buf = ByteArray(minOf(file.length(), 262_144L).toInt())
             val read = input.read(buf)
@@ -405,15 +750,17 @@ class DocumentIngestionService(
             .joinToString(" ")
             .trim()
 
-        val warning = if (extractedLiterals.length < 40) {
-            "PDF has $pageCount page(s). Compressed/scanned PDF streams require on-device OCR or PDF text plugin before full text indexing."
+        val needsOcr = extractedLiterals.length < 40
+        val warning = if (needsOcr) {
+            "PDF has $pageCount page(s). Compressed/scanned PDF streams require on-device OCR (${ocrEngine.engineName}) or manual transcription."
         } else null
 
         return ExtractionOutcome(
             text = extractedLiterals,
             parserName = "Android PdfRenderer + Stream Inspector",
             pageCount = pageCount,
-            warning = warning
+            warning = warning,
+            supportLevel = if (needsOcr) FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED else FormatSupportLevel.FULL_TEXT
         )
     }
 

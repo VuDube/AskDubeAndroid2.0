@@ -4,12 +4,68 @@ import com.askdube.core.common.DateTimeUtils
 import com.askdube.core.common.IdGenerator
 import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.DraftingAndResearchDao
+import com.askdube.core.database.ForensicDao
+import com.askdube.core.database.LegalAuthorityEntity
 import com.askdube.core.database.ResearchRecordEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+
+enum class ResearchResultClassification(val label: String) {
+    SEARCH_RESULT("Search Result (Snippet)"),
+    RETRIEVED_WEBPAGE("Retrieved Webpage Extract"),
+    PRIMARY_PORTAL("Official Primary Source Portal")
+}
+
+@Serializable
+data class GatewaySearchRequest(
+    val query: String,
+    val jurisdiction: String = "za",
+    val sourceProfile: String = "Official Primary Sources",
+    val dateScope: String = "All Dates",
+    val limit: Int = 8
+)
+
+@Serializable
+data class GatewaySearchHit(
+    val title: String,
+    val url: String,
+    val publisher: String = "External Search Provider",
+    val sourceType: String = "judgment",
+    val snippet: String = "",
+    val publishedDate: String = "",
+    val providerName: String = "gateway",
+    val authorityStatus: String = "Search Result Candidate (Unverified)",
+    val currentnessStatus: String = "Currentness Unknown — Verify Subsequent Treatment"
+)
+
+@Serializable
+data class GatewaySearchResponse(
+    val ok: Boolean = false,
+    val providerUsed: String = "",
+    val results: List<GatewaySearchHit> = emptyList(),
+    val warning: String? = null
+)
+
+@Serializable
+data class GatewayFetchRequest(
+    val url: String
+)
+
+@Serializable
+data class GatewayFetchResponse(
+    val ok: Boolean = false,
+    val url: String = "",
+    val title: String = "",
+    val extractedText: String = "",
+    val retrievedAtIso: String = "",
+    val warning: String? = null
+)
 
 data class PrivacyAuditReport(
     val originalQuery: String,
@@ -19,8 +75,140 @@ data class PrivacyAuditReport(
 
 data class ResearchSearchResponse(
     val records: List<ResearchRecordEntity>,
+    val providerUsed: String,
     val warning: String?
 )
+
+interface LegalResearchProvider {
+    val providerId: String
+    val displayName: String
+
+    suspend fun search(
+        originalQuery: String,
+        deidentifiedQuery: String,
+        jurisdiction: String,
+        sourceProfile: String,
+        dateScope: String,
+        matterId: String?
+    ): ResearchSearchResponse
+}
+
+class ResearchGatewayProvider(
+    private val gatewayBaseUrl: String
+) : LegalResearchProvider {
+    override val providerId: String = "cloudflare_research_gateway"
+    override val displayName: String = "AskDube Research Gateway"
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    override suspend fun search(
+        originalQuery: String,
+        deidentifiedQuery: String,
+        jurisdiction: String,
+        sourceProfile: String,
+        dateScope: String,
+        matterId: String?
+    ): ResearchSearchResponse = withContext(Dispatchers.IO) {
+        val normalizedBase = gatewayBaseUrl.trim().trimEnd('/')
+        if (!normalizedBase.startsWith("https://")) {
+            return@withContext ResearchSearchResponse(
+                records = emptyList(),
+                providerUsed = displayName,
+                warning = "Research Gateway HTTPS URL is not configured in Settings."
+            )
+        }
+        val endpoint = "$normalizedBase/v1/research/search"
+        val now = DateTimeUtils.nowMillis()
+        val payload = json.encodeToString(
+            GatewaySearchRequest(
+                query = deidentifiedQuery,
+                jurisdiction = jurisdiction,
+                sourceProfile = sourceProfile,
+                dateScope = dateScope
+            )
+        )
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 7000
+            readTimeout = 9000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText().take(128_000) } ?: ""
+            if (code !in 200..299) {
+                return@withContext ResearchSearchResponse(
+                    records = emptyList(),
+                    providerUsed = displayName,
+                    warning = "Gateway returned HTTP $code."
+                )
+            }
+            val parsed = json.decodeFromString<GatewaySearchResponse>(body)
+            val records = parsed.results.map { hit ->
+                ResearchRecordEntity(
+                    id = IdGenerator.newId(),
+                    matterId = matterId,
+                    query = originalQuery,
+                    deidentifiedQuery = deidentifiedQuery,
+                    jurisdiction = jurisdiction,
+                    sourceProfile = "$sourceProfile • ${ResearchResultClassification.SEARCH_RESULT.label}",
+                    title = hit.title,
+                    publisher = hit.publisher,
+                    sourceType = hit.sourceType,
+                    sourceUrl = hit.url,
+                    passageExcerpt = hit.snippet.ifBlank { "Snippet not supplied by search provider; fetch source URL to inspect full text." },
+                    authorityStatus = hit.authorityStatus,
+                    currentnessStatus = hit.currentnessStatus,
+                    retrievedAt = now,
+                    savedOffline = true
+                )
+            }
+            ResearchSearchResponse(
+                records = records,
+                providerUsed = "$displayName (${parsed.providerUsed.ifBlank { "remote" }})",
+                warning = parsed.warning
+            )
+        } catch (t: Throwable) {
+            ResearchSearchResponse(
+                records = emptyList(),
+                providerUsed = displayName,
+                warning = "Research Gateway unreachable: ${t.message ?: "network error"}"
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun fetchDocument(url: String): Result<GatewayFetchResponse> = withContext(Dispatchers.IO) {
+        val normalizedBase = gatewayBaseUrl.trim().trimEnd('/')
+        if (!normalizedBase.startsWith("https://")) {
+            return@withContext Result.failure(IllegalStateException("Research Gateway HTTPS URL is not configured."))
+        }
+        runCatching {
+            val conn = (URL("$normalizedBase/v1/research/fetch").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 7000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            try {
+                conn.outputStream.use { it.write(json.encodeToString(GatewayFetchRequest(url)).toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText().take(256_000) } ?: ""
+                require(code in 200..299) { "Gateway fetch returned HTTP $code" }
+                json.decodeFromString<GatewayFetchResponse>(body)
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+}
 
 class LegalResearchService(private val dao: DraftingAndResearchDao) {
 
@@ -49,7 +237,7 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
             sanitized = phoneRegex.replace(sanitized, "[PHONE_REDACTED]")
         }
 
-        // Case numbers like 12345/2024 or CC 45/2023
+        // Case numbers like 12345/2024
         val caseRegex = Regex("\\b\\d{2,6}/20\\d{2}\\b")
         if (caseRegex.containsMatchIn(sanitized)) {
             detected.add("Case number")
@@ -70,7 +258,9 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
         sourceProfile: String,
         matterId: String?,
         onlineEnabled: Boolean,
-        networkAvailable: Boolean
+        networkAvailable: Boolean,
+        dateScope: String = "All Dates",
+        gatewayUrl: String = ""
     ): ResearchSearchResponse = withContext(Dispatchers.IO) {
         val now = DateTimeUtils.nowMillis()
         val encoded = URLEncoder.encode(deidentifiedQuery, "UTF-8")
@@ -91,12 +281,120 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
             } else {
                 "Device is offline. Generated de-identified official source reference entries locally without transmitting a network request."
             }
-            return@withContext ResearchSearchResponse(records = officialDirectory, warning = reason)
+            return@withContext ResearchSearchResponse(
+                records = officialDirectory,
+                providerUsed = "Offline Primary Source Directory",
+                warning = reason
+            )
         }
 
-        // Attempt live connectivity verification against SAFLII / gov.za gateway
+        val combined = mutableListOf<ResearchRecordEntity>()
+        val warnings = mutableListOf<String>()
+        var providerLabel = "Official SA Direct Query"
+
+        // 1. Try Cloudflare Research Gateway if configured
+        if (gatewayUrl.trim().startsWith("https://")) {
+            val gwResponse = ResearchGatewayProvider(gatewayUrl).search(
+                originalQuery = query,
+                deidentifiedQuery = deidentifiedQuery,
+                jurisdiction = jurisdiction,
+                sourceProfile = sourceProfile,
+                dateScope = dateScope,
+                matterId = matterId
+            )
+            if (gwResponse.records.isNotEmpty()) {
+                combined.addAll(gwResponse.records)
+                providerLabel = gwResponse.providerUsed
+            }
+            gwResponse.warning?.let { warnings.add(it) }
+        }
+
+        // 2. Direct SAFLII primary source query if needed / requested
+        if (combined.isEmpty() || sourceProfile.contains("SAFLII", true) || sourceProfile.contains("Official", true)) {
+            val safliiResults = querySafliiDirect(
+                query = query,
+                deidentifiedQuery = deidentifiedQuery,
+                encoded = encoded,
+                jurisdiction = jurisdiction,
+                sourceProfile = sourceProfile,
+                matterId = matterId,
+                now = now
+            )
+            combined.addAll(safliiResults.first)
+            safliiResults.second?.let { warnings.add(it) }
+            if (safliiResults.first.isNotEmpty() && providerLabel == "Official SA Direct Query") {
+                providerLabel = "SAFLII Direct Portal"
+            }
+        }
+
+        val finalRecords = if (combined.isNotEmpty()) {
+            (combined + officialDirectory).distinctBy { it.sourceUrl }.take(12)
+        } else {
+            officialDirectory
+        }
+
+        finalRecords.forEach { dao.upsertResearch(it) }
+        dao.insertAuditEvent(
+            AuditEventEntity(
+                id = IdGenerator.newId(),
+                matterId = matterId,
+                eventType = "LEGAL_RESEARCH_RUN",
+                description = "Executed de-identified research query: '$deidentifiedQuery' [$jurisdiction / $dateScope] via $providerLabel",
+                createdAt = now
+            )
+        )
+        ResearchSearchResponse(
+            records = finalRecords,
+            providerUsed = providerLabel,
+            warning = warnings.takeIf { it.isNotEmpty() }?.joinToString(" | ")
+        )
+    }
+
+    suspend fun saveRecordToAuthorityRegister(
+        record: ResearchRecordEntity,
+        matterId: String,
+        forensicDao: ForensicDao
+    ) = withContext(Dispatchers.IO) {
+        val now = DateTimeUtils.nowMillis()
+        forensicDao.upsertLegalAuthority(
+            LegalAuthorityEntity(
+                id = IdGenerator.newId(),
+                matterId = matterId,
+                citationTitle = record.title,
+                authorityType = record.sourceType.replaceFirstChar { it.uppercase() },
+                jurisdiction = record.jurisdiction,
+                neutralCitationOrActNo = record.title.take(120),
+                courtOrIssuer = record.publisher,
+                pinpointSectionOrPara = "See source link — pinpoint paragraph to be verified by practitioner",
+                ratioOrRuleSummary = record.passageExcerpt,
+                bindingStatus = if (record.jurisdiction.contains("Foreign", true)) "Persuasive / Comparative Only" else "Primary Candidate (Verify)",
+                currencyStatus = "Currency/status not independently verified.",
+                checkedAt = now,
+                sourceUrl = record.sourceUrl
+            )
+        )
+        dao.insertAuditEvent(
+            AuditEventEntity(
+                id = IdGenerator.newId(),
+                matterId = matterId,
+                eventType = "AUTHORITY_SAVED",
+                description = "Saved authority '${record.title}' to Matter Authority Register.",
+                createdAt = now
+            )
+        )
+    }
+
+    private fun querySafliiDirect(
+        query: String,
+        deidentifiedQuery: String,
+        encoded: String,
+        jurisdiction: String,
+        sourceProfile: String,
+        matterId: String?,
+        now: Long
+    ): Pair<List<ResearchRecordEntity>, String?> {
         val liveResults = mutableListOf<ResearchRecordEntity>()
-        var networkWarning: String? = null
+        var warning: String? = null
         try {
             val safliiUrl = "https://www.saflii.org/cgi-bin/sinosrch.cgi?query=$encoded"
             val conn = (URL(safliiUrl).openConnection() as HttpURLConnection).apply {
@@ -107,7 +405,7 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
             }
             val code = conn.responseCode
             val bodySnippet = if (code in 200..299) {
-                conn.inputStream.bufferedReader().use { it.readText().take(20_000) }
+                conn.inputStream.bufferedReader().use { it.readText().take(24_000) }
             } else ""
             conn.disconnect()
 
@@ -128,7 +426,7 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
                             query = query,
                             deidentifiedQuery = deidentifiedQuery,
                             jurisdiction = jurisdiction,
-                            sourceProfile = sourceProfile,
+                            sourceProfile = "$sourceProfile • ${ResearchResultClassification.RETRIEVED_WEBPAGE.label}",
                             title = title,
                             publisher = "SAFLII",
                             sourceType = "judgment",
@@ -142,24 +440,12 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
                     )
                 }
             } else {
-                networkWarning = "SAFLII returned HTTP $code without parseable judgment links; showing direct primary-source research portals."
+                warning = "SAFLII returned HTTP $code without parseable judgment links; direct query portals included."
             }
         } catch (t: Throwable) {
-            networkWarning = "Live gateway lookup unavailable (${t.message ?: "network error"}). Showing direct primary-source query portals."
+            warning = "SAFLII direct lookup unavailable (${t.message ?: "network error"}); showing direct primary-source query portals."
         }
-
-        val combined = if (liveResults.isNotEmpty()) liveResults + officialDirectory.take(2) else officialDirectory
-        combined.forEach { dao.upsertResearch(it) }
-        dao.insertAuditEvent(
-            AuditEventEntity(
-                id = IdGenerator.newId(),
-                matterId = matterId,
-                eventType = "LEGAL_RESEARCH_RUN",
-                description = "Executed de-identified research query: '$deidentifiedQuery' ($sourceProfile)",
-                createdAt = now
-            )
-        )
-        ResearchSearchResponse(records = combined, warning = networkWarning)
+        return liveResults to warning
     }
 
     private fun buildOfficialSourceEntries(
@@ -171,6 +457,7 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
         matterId: String?,
         now: Long
     ): List<ResearchRecordEntity> {
+        val tag = ResearchResultClassification.PRIMARY_PORTAL.label
         return listOf(
             ResearchRecordEntity(
                 id = IdGenerator.newId(),
@@ -178,7 +465,7 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
                 query = query,
                 deidentifiedQuery = deidentifiedQuery,
                 jurisdiction = jurisdiction,
-                sourceProfile = sourceProfile,
+                sourceProfile = "$sourceProfile • $tag",
                 title = "SAFLII Case Law & Legislation Search: $deidentifiedQuery",
                 publisher = "Southern African Legal Information Institute (SAFLII)",
                 sourceType = "judgment",
@@ -195,7 +482,7 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
                 query = query,
                 deidentifiedQuery = deidentifiedQuery,
                 jurisdiction = jurisdiction,
-                sourceProfile = sourceProfile,
+                sourceProfile = "$sourceProfile • $tag",
                 title = "South African Government Legislation & Gazettes",
                 publisher = "Government of South Africa (gov.za)",
                 sourceType = "legislation",
@@ -212,7 +499,7 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
                 query = query,
                 deidentifiedQuery = deidentifiedQuery,
                 jurisdiction = jurisdiction,
-                sourceProfile = sourceProfile,
+                sourceProfile = "$sourceProfile • $tag",
                 title = "Office of the Chief Justice — South African Judiciary",
                 publisher = "Judiciary of South Africa (judiciary.org.za)",
                 sourceType = "judgment",
@@ -220,6 +507,23 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
                 passageExcerpt = "Official Constitutional Court, SCA, and High Court judgments, practice directives, and court rules.",
                 authorityStatus = "Official Primary Source",
                 currentnessStatus = "Verify Practice Directives",
+                retrievedAt = now,
+                savedOffline = true
+            ),
+            ResearchRecordEntity(
+                id = IdGenerator.newId(),
+                matterId = matterId,
+                query = query,
+                deidentifiedQuery = deidentifiedQuery,
+                jurisdiction = jurisdiction,
+                sourceProfile = "$sourceProfile • $tag",
+                title = "South African Law Reform Commission & Justice Portal",
+                publisher = "Department of Justice (justice.gov.za)",
+                sourceType = "legislation",
+                sourceUrl = "https://www.justice.gov.za/legislation/acts/acts_full.html",
+                passageExcerpt = "Department of Justice consolidated legislation index, Rules Board rules, and court notices.",
+                authorityStatus = "Official Primary Source",
+                currentnessStatus = "Verify Latest Amendments",
                 retrievedAt = now,
                 savedOffline = true
             )

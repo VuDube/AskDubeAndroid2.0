@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AskDubeLegalAnswer",
+  "type": "object",
+  "required": [
+    "questionPresented",
+    "shortAnswer",
+    "relevantFactsAndAssumptions",
+    "applicableLegalFramework",
+    "primaryAuthorities",
+    "applicationToFacts",
+    "counterargumentsAndContraryAuthorities",
+    "evidentialOrProceduralGaps",
+    "risksAndUncertainties",
+    "recommendedNextSteps",
+    "sourcesAndPinpointCitations",
+    "humanReviewNotice"
+  ],
+  "properties": {
+    "questionPresented": { "type": "string" },
+    "shortAnswer": { "type": "string" },
+    "relevantFactsAndAssumptions": { "type": "array", "items": { "type": "string" } },
+    "applicableLegalFramework": { "type": "array", "items": { "type": "string" } },
+    "primaryAuthorities": { "type": "array", "items": { "type": "string" } },
+    "applicationToFacts": { "type": "string" },
+    "counterargumentsAndContraryAuthorities": { "type": "array", "items": { "type": "string" } },
+    "evidentialOrProceduralGaps": { "type": "array", "items": { "type": "string" } },
+    "risksAndUncertainties": { "type": "array", "items": { "type": "string" } },
+    "recommendedNextSteps": { "type": "array", "items": { "type": "string" } },
+    "sourcesAndPinpointCitations": { "type": "array", "items": { "$ref": "citation.schema.json" } },
+    "humanReviewNotice": { "type": "string" }
+  }
+}
