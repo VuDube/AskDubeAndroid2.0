@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AskDube" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <style name="Theme.AskDube.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/askdube_primary_navy</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_askdube_splash</item>
+        <item name="windowSplashScreenAnimationDuration">250</item>
+        <item name="postSplashScreenTheme">@style/Theme.AskDube</item>
+    </style>
+</resources>

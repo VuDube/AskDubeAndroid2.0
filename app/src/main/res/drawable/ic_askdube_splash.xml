@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer architectural pediment -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M28,39 L54,24 L80,39 Z" />
+    <!-- Gold crest arc -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B89B65"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M45,27 A10,10 0 0,1 63,27" />
+    <!-- Gold balance beam -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B89B65"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:pathData="M31,45 Q54,39 77,45" />
+    <!-- Left scale cords and pan -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B89B65"
+        android:strokeWidth="1.8"
+        android:pathData="M31,45 L24,62 M31,45 L38,62 M31,45 L31,62" />
+    <path
+        android:fillColor="#B89B65"
+        android:pathData="M23,62 L39,62 A8,7 0 0,1 23,62 Z" />
+    <!-- Right scale cords and pan -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B89B65"
+        android:strokeWidth="1.8"
+        android:pathData="M77,45 L70,62 M77,45 L84,62 M77,45 L77,62" />
+    <path
+        android:fillColor="#B89B65"
+        android:pathData="M69,62 L85,62 A8,7 0 0,1 69,62 Z" />
+    <!-- Central legal column capital, fluted shaft, and plinth -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42,48 L66,48 L64,53 L44,53 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M45,54 L49,54 L49,76 L45,76 Z M52,54 L56,54 L56,76 L52,76 Z M59,54 L63,54 L63,76 L59,76 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42,77 L66,77 L66,80 L42,80 Z M38,81 L70,81 L70,84 L38,84 Z" />
+</vector>

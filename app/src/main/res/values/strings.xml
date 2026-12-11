@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AskDube</string>
+    <string name="app_tagline">South African Legal Intelligence &amp; Litigation Workspace</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_matters">Matters</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_more">More</string>
+    <string name="cd_askdube_emblem">AskDube legal emblem</string>
+    <string name="cd_workspace_hero">Legal research workspace illustration</string>
+    <string name="cd_empty_matters">Case dossiers illustration</string>
+</resources>

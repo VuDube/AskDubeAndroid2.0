@@ -1,0 +1,127 @@
+package com.askdube
+
+import com.askdube.core.common.DateTimeUtils
+import com.askdube.core.database.DraftEntity
+import com.askdube.core.database.DraftingAndResearchDao
+import com.askdube.core.database.MatterEntity
+import com.askdube.core.drafting.DraftQaAnalyzer
+import com.askdube.core.drafting.LegalTemplateCatalog
+import com.askdube.core.research.LegalResearchService
+import com.askdube.core.security.KeystoreCryptoManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.lang.reflect.Proxy
+import java.math.BigDecimal
+
+class AskDubeCoreUnitTest {
+
+    private fun fakeDraftingAndResearchDao(): DraftingAndResearchDao =
+        Proxy.newProxyInstance(
+            DraftingAndResearchDao::class.java.classLoader,
+            arrayOf(DraftingAndResearchDao::class.java)
+        ) { _, _, _ -> null } as DraftingAndResearchDao
+
+    @Test
+    fun researchQueryDeidentification_redactsSouthAfricanPii() {
+        val service = LegalResearchService(fakeDraftingAndResearchDao())
+        val raw = "Prescription of debt for ID 9001015009087, email client@example.co.za, tel 0821234567, case 14235/2024"
+        val report = service.inspectAndDeidentifyQuery(raw)
+
+        assertFalse(report.deidentifiedQuery.contains("9001015009087"))
+        assertFalse(report.deidentifiedQuery.contains("client@example.co.za"))
+        assertFalse(report.deidentifiedQuery.contains("0821234567"))
+        assertFalse(report.deidentifiedQuery.contains("14235/2024"))
+        assertTrue(report.deidentifiedQuery.contains("[ID_REDACTED]"))
+        assertTrue(report.deidentifiedQuery.contains("[EMAIL_REDACTED]"))
+        assertTrue(report.deidentifiedQuery.contains("[PHONE_REDACTED]"))
+        assertTrue(report.deidentifiedQuery.contains("[CASE_NO_REDACTED]"))
+        assertEquals(4, report.detectedEntities.size)
+    }
+
+    @Test
+    fun researchQueryDeidentification_leavesCleanLegalQueryIntact() {
+        val service = LegalResearchService(fakeDraftingAndResearchDao())
+        val raw = "Prescription Act 68 of 1969 section 11(d) interruption"
+        val report = service.inspectAndDeidentifyQuery(raw)
+
+        assertEquals(raw, report.deidentifiedQuery)
+        assertTrue(report.detectedEntities.isEmpty())
+    }
+
+    @Test
+    fun draftQaAnalyzer_detectsUnresolvedPlaceholdersAndMissingCourt() {
+        val draft = DraftEntity(
+            id = "d1",
+            matterId = "m1",
+            title = "Founding Affidavit",
+            documentType = "Founding Affidavit",
+            forumOrCourt = "",
+            caseNumber = "",
+            bodyMarkdown = "I, [INSERT DEPONENT FULL NAME], state [STATE FACTS].",
+            createdAt = 1L,
+            updatedAt = 1L
+        )
+
+        val qa = DraftQaAnalyzer.analyze(draft)
+        assertEquals(2, qa.placeholderCount)
+        assertTrue(qa.missingForumOrCaseNumber)
+        assertFalse(qa.isReadyForApproval)
+        assertTrue(qa.unverifiedWarnings.size >= 3)
+    }
+
+    @Test
+    fun draftQaAnalyzer_marksFinalisedDraftReadyForApproval() {
+        val draft = DraftEntity(
+            id = "d2",
+            matterId = "m1",
+            title = "Founding Affidavit",
+            documentType = "Founding Affidavit",
+            forumOrCourt = "High Court of South Africa, Gauteng Division, Pretoria",
+            caseNumber = "1234/2026",
+            bodyMarkdown = "I, Thabo Dube, depose that the capital sum of R 15 000.00 remains unpaid.",
+            createdAt = 1L,
+            updatedAt = 1L
+        )
+
+        val qa = DraftQaAnalyzer.analyze(draft)
+        assertEquals(0, qa.placeholderCount)
+        assertFalse(qa.missingForumOrCaseNumber)
+        assertTrue(qa.isReadyForApproval)
+    }
+
+    @Test
+    fun templateCatalogInstantiation_populatesMatterMetadata() {
+        val template = LegalTemplateCatalog.templates.first { it.id == "founding_affidavit" }
+        val matter = MatterEntity(
+            id = "m1",
+            name = "Mokoena v Acme Logistics",
+            reference = "AD-2026-014",
+            type = "CIVIL",
+            courtOrForum = "High Court GP Pretoria",
+            caseNumber = "9912/2026",
+            createdAt = 1L,
+            updatedAt = 1L
+        )
+
+        val text = LegalTemplateCatalog.instantiate(template, matter)
+        assertTrue(text.contains("High Court GP Pretoria"))
+        assertTrue(text.contains("9912/2026"))
+    }
+
+    @Test
+    fun sha256AndFormattingUtilities_produceExpectedValues() {
+        val hash = KeystoreCryptoManager.sha256("askdube".toByteArray(Charsets.UTF_8))
+        assertEquals(64, hash.length)
+        assertEquals(
+            "e9b41e4619ee54f0502492e3dd272d8e0aaf1ef20540e4a2d5ffde05d86e170d",
+            hash
+        )
+        assertEquals("512 B", DateTimeUtils.formatBytes(512))
+        assertEquals("2.0 KB", DateTimeUtils.formatBytes(2048))
+        val zarFormatted = DateTimeUtils.formatZar(BigDecimal("12500.50"))
+        assertTrue(zarFormatted.contains("R"))
+        assertTrue(zarFormatted.contains("12") && zarFormatted.contains("500"))
+    }
+}
