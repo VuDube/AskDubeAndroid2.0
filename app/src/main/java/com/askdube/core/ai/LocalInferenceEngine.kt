@@ -45,10 +45,10 @@ data class ModelDescriptor(
     val pinnedRevision: String = "Not pinned — compatible Cactus artifact not verified",
     val runtimeName: String = "Cactus Android JNI — integration pending",
     val quantisation: String = "Unverified — do not download or infer",
-    val approxSizeBytes: Long = 450_000_000L,
+    val approxSizeBytes: Long = 0L,
     val minRamBytes: Long = 1_200_000_000L,
     val contextWindowTokens: Int = 2048,
-    val licence: String = "Apache-2.0 (Qwen3-0.6B)",
+    val licence: String = "Not verified — model artifact not selected",
     val artifactFileName: String = "qwen3-0.6b-unverified.model",
     val defaultSourceUrl: String = ""
 )
