@@ -75,7 +75,7 @@ jobs:
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22.18.0'
 
       - name: Run Gateway unit & safety tests
-        run: node --test backend/research-gateway/test/gateway.test.mjs
+        run: node --experimental-strip-types --test backend/research-gateway/test/gateway.test.mjs
