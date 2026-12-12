@@ -1,6 +1,7 @@
 package com.askdube.core.documents
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -17,14 +18,21 @@ import com.askdube.core.database.DocumentState
 import com.askdube.core.database.DocumentVersionEntity
 import com.askdube.core.database.DraftingAndResearchDao
 import com.askdube.core.security.KeystoreCryptoManager
+import com.google.android.gms.tasks.Task
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class IngestionResult(
     val document: DocumentEntity,
@@ -42,13 +50,74 @@ interface OcrEngine {
     val isAvailableOffline: Boolean
     val engineName: String
     suspend fun recogniseImage(file: File): Result<OcrPageResult>
+    suspend fun recogniseBitmap(bitmap: Bitmap): Result<OcrPageResult> =
+        Result.failure(UnsupportedOperationException("This OCR engine does not accept rendered PDF pages."))
 }
 
 class UnavailableOfflineOcrEngine : OcrEngine {
     override val isAvailableOffline: Boolean = false
-    override val engineName: String = "No Offline OCR Model Bundled"
+    override val engineName: String = "Offline OCR unavailable"
     override suspend fun recogniseImage(file: File): Result<OcrPageResult> =
         Result.failure(IllegalStateException("Offline OCR engine is not provisioned on this build."))
+}
+
+class MlKitOfflineOcrEngine : OcrEngine {
+    override val isAvailableOffline: Boolean = true
+    override val engineName: String = "ML Kit Text Recognition v2 (bundled Latin model)"
+
+    private val recognizer by lazy {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    override suspend fun recogniseImage(file: File): Result<OcrPageResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Image dimensions could not be decoded." }
+            val sample = calculateSampleSize(bounds.outWidth, bounds.outHeight, 2400)
+            val bitmap = BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: error("Image could not be decoded for OCR.")
+            try {
+                recogniseBitmap(bitmap).getOrThrow()
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    override suspend fun recogniseBitmap(bitmap: Bitmap): Result<OcrPageResult> = runCatching {
+        require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+            "OCR input bitmap is invalid."
+        }
+        val recognised = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
+        OcrPageResult(
+            text = recognised.text.trim(),
+            confidence = null,
+            engineName = engineName
+        )
+    }
+
+    private fun calculateSampleSize(width: Int, height: Int, maxDimension: Int): Int {
+        var sample = 1
+        while (width / (sample * 2) >= maxDimension || height / (sample * 2) >= maxDimension) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { continuation ->
+        addOnSuccessListener { value ->
+            if (continuation.isActive) continuation.resume(value)
+        }
+        addOnFailureListener { error ->
+            if (continuation.isActive) continuation.resumeWithException(error)
+        }
+        addOnCanceledListener {
+            if (continuation.isActive) continuation.cancel()
+        }
+    }
 }
 
 enum class FormatSupportLevel {
@@ -62,7 +131,7 @@ class DocumentIngestionService(
     private val context: Context,
     private val documentDao: DocumentDao,
     private val auditDao: DraftingAndResearchDao,
-    private val ocrEngine: OcrEngine = UnavailableOfflineOcrEngine()
+    private val ocrEngine: OcrEngine = MlKitOfflineOcrEngine()
 ) {
     private val vaultDir: File by lazy {
         File(context.filesDir, "vault").apply { mkdirs() }
@@ -94,7 +163,7 @@ class DocumentIngestionService(
             val duplicate = documentDao.findByHash(sha256)
             val verifiedMime = verifyMagicMime(destFile, ext, declaredMime)
 
-            val extraction = extractTextSafely(destFile, ext, verifiedMime)
+            val extraction = extractTextWithOcr(destFile, ext, verifiedMime)
             val now = DateTimeUtils.nowMillis()
 
             val state = when {
@@ -417,6 +486,96 @@ class DocumentIngestionService(
                 pageCount = 0,
                 warning = "Format '.$ext' has no validated native extractor configured. Original file hash preserved.",
                 supportLevel = FormatSupportLevel.UNSUPPORTED_LEGACY_BINARY
+            )
+        }
+    }
+
+    private suspend fun extractTextWithOcr(file: File, ext: String, mimeType: String): ExtractionOutcome {
+        val initial = extractTextSafely(file, ext, mimeType)
+        if (!ocrEngine.isAvailableOffline || initial.supportLevel != FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED) {
+            return initial
+        }
+        return when {
+            isImageExt(ext) || mimeType.startsWith("image/") -> {
+                val result = ocrEngine.recogniseImage(file)
+                result.fold(
+                    onSuccess = { ocr ->
+                        if (ocr.text.isBlank()) {
+                            initial.copy(warning = "Offline OCR completed but found no readable text. Compare the original image manually.")
+                        } else {
+                            ExtractionOutcome(
+                                text = ocr.text,
+                                parserName = ocr.engineName,
+                                pageCount = 1,
+                                warning = "OCR-derived text. Verify all names, figures, dates and punctuation against the original image.",
+                                ocrDerived = true,
+                                supportLevel = FormatSupportLevel.FULL_TEXT
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        initial.copy(warning = "${initial.warning} Offline OCR failed: ${error.message ?: "unknown error"}.")
+                    }
+                )
+            }
+            ext == "pdf" -> extractPdfWithOcr(file, initial)
+            else -> initial
+        }
+    }
+
+    private suspend fun extractPdfWithOcr(file: File, initial: ExtractionOutcome): ExtractionOutcome {
+        return runCatching {
+            val pageTexts = mutableListOf<String>()
+            var processedPages = 0
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val pageLimit = minOf(renderer.pageCount, 100)
+                    for (pageIndex in 0 until pageLimit) {
+                        val page = renderer.openPage(pageIndex)
+                        try {
+                            val scale = minOf(2.5f, 2400f / maxOf(page.width, page.height).toFloat())
+                            val width = (page.width * scale).toInt().coerceAtLeast(1)
+                            val height = (page.height * scale).toInt().coerceAtLeast(1)
+                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                            try {
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val result = ocrEngine.recogniseBitmap(bitmap).getOrThrow()
+                                if (result.text.isNotBlank()) {
+                                    pageTexts += "[Page ${pageIndex + 1}]\n${result.text.trim()}"
+                                }
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        } finally {
+                            page.close()
+                        }
+                        processedPages += 1
+                    }
+                    if (renderer.pageCount > pageLimit) {
+                        pageTexts += "[OCR LIMIT]\nOnly the first $pageLimit of ${renderer.pageCount} pages were OCR-processed. Remaining pages require separate review."
+                    }
+                }
+            }
+            val text = pageTexts.joinToString("\n\n").trim()
+            if (text.isBlank()) {
+                initial.copy(
+                    warning = "Offline OCR processed $processedPages page(s) but found no readable text. Verify the original scan manually.",
+                    ocrDerived = true
+                )
+            } else {
+                ExtractionOutcome(
+                    text = text,
+                    parserName = "Android PdfRenderer + ${ocrEngine.engineName}",
+                    pageCount = initial.pageCount,
+                    warning = "OCR-derived text from $processedPages page(s). Verify every extracted passage against the original PDF.",
+                    ocrDerived = true,
+                    supportLevel = FormatSupportLevel.FULL_TEXT
+                )
+            }
+        }.getOrElse { error ->
+            initial.copy(
+                warning = "Offline PDF OCR failed: ${error.message ?: "unknown error"}. Original PDF retained; manual transcription remains available.",
+                ocrDerived = true
             )
         }
     }
