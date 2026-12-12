@@ -80,12 +80,25 @@ jobs:
           echo "keystore_path=$KEYSTORE_TMP" >> "$GITHUB_OUTPUT"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Make gradlew executable & run unit tests
+      - name: Provision ephemeral release-runner debug keystore & run unit tests
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
           if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            base64 --decode debug.keystore.base64 > debug.keystore
           fi
+          if [[ ! -f debug.keystore ]]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          test -s debug.keystore
           ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Assemble Release APK & App Bundle (AAB)
