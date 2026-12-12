@@ -692,28 +692,34 @@ fun SettingsScreen(
                                 PasskeyBackendState.BACKEND_NOT_CONFIGURED -> "Relying Party Gateway Not Configured"
                                 PasskeyBackendState.READY_FOR_REGISTRATION -> "Relying Party Ready — No Passkey Enrolled"
                                 PasskeyBackendState.REGISTERED -> "Passkey Enrolled (${passkeys.size})"
+                                PasskeyBackendState.VERIFICATION_NOT_IMPLEMENTED -> "Server Verification Not Implemented"
                             },
                             tone = when (passkeyState) {
                                 PasskeyBackendState.REGISTERED -> BadgeTone.SUCCESS
                                 PasskeyBackendState.READY_FOR_REGISTRATION -> BadgeTone.INFO
+                                PasskeyBackendState.VERIFICATION_NOT_IMPLEMENTED -> BadgeTone.WARNING
                                 PasskeyBackendState.BACKEND_NOT_CONFIGURED -> BadgeTone.NEUTRAL
                             },
                             iconOverride = Icons.Default.Fingerprint
                         )
                         Text(
-                            "Passkeys require a configured Cloudflare Research Gateway HTTPS URL acting as the WebAuthn Relying Party.",
+                            if (passkeyState == PasskeyBackendState.VERIFICATION_NOT_IMPLEMENTED) {
+                                "Passkey registration and sign-in are disabled. The current gateway issues challenges but does not yet validate WebAuthn signatures, bind challenges to sessions, prevent replay, or persist verified credentials."
+                            } else {
+                                "Passkeys require a configured Cloudflare Research Gateway HTTPS URL with complete server-side WebAuthn verification."
+                            },
                             style = MaterialTheme.typography.bodySmall
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SecondaryOutlinedButton(
                                 text = "Register Passkey",
-                                enabled = passkeyState != PasskeyBackendState.BACKEND_NOT_CONFIGURED,
+                                enabled = passkeyState == PasskeyBackendState.READY_FOR_REGISTRATION,
                                 onClick = onRegisterPasskey,
                                 modifier = Modifier.weight(1f)
                             )
                             SecondaryOutlinedButton(
                                 text = "Verify Passkey",
-                                enabled = passkeys.isNotEmpty() && passkeyState != PasskeyBackendState.BACKEND_NOT_CONFIGURED,
+                                enabled = passkeys.isNotEmpty() && passkeyState == PasskeyBackendState.REGISTERED,
                                 onClick = onAuthenticatePasskey,
                                 modifier = Modifier.weight(1f)
                             )
