@@ -27,7 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           if grep -rnIE --exclude-dir=.git --exclude-dir=.gradle --exclude-dir=docs --exclude-dir=.github \
-            --exclude='*Test.kt' \
             'AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' .; then
             echo "ERROR: Potential credential or private key detected in application/configuration files."
             exit 1
