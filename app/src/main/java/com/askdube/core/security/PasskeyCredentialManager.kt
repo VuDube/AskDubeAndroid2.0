@@ -15,6 +15,7 @@ import java.net.URL
 
 enum class PasskeyBackendState {
     BACKEND_NOT_CONFIGURED,
+    VERIFICATION_UNAVAILABLE,
     READY_FOR_REGISTRATION,
     REGISTERED
 }
@@ -34,7 +35,9 @@ object PasskeyCredentialManager {
 
     fun inspectBackendState(gatewayBaseUrl: String, hasRegisteredPasskey: Boolean): PasskeyBackendState {
         if (gatewayBaseUrl.isBlank()) return PasskeyBackendState.BACKEND_NOT_CONFIGURED
-        return if (hasRegisteredPasskey) PasskeyBackendState.REGISTERED else PasskeyBackendState.READY_FOR_REGISTRATION
+        // A configured URL is not proof that a WebAuthn relying party can verify credentials.
+        // The current gateway intentionally fails closed, so local credential records are not trusted.
+        return PasskeyBackendState.VERIFICATION_UNAVAILABLE
     }
 
     suspend fun registerPasskey(
