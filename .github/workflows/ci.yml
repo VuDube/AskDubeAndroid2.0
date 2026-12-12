@@ -31,11 +31,24 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Provision debug keystore if generated base64 exists
+      - name: Provision ephemeral CI debug keystore
         run: |
+          set -euo pipefail
           if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            base64 --decode debug.keystore.base64 > debug.keystore
           fi
+          if [[ ! -f debug.keystore ]]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          test -s debug.keystore
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
