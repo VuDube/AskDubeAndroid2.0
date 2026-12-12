@@ -37,7 +37,7 @@ From the repository directory, authenticate GitHub CLI with permission to manage
 - `RELEASE_KEY_ALIAS`
 - `RELEASE_KEY_PASSWORD`
 
-The workflow `.github/workflows/provision-signing-secrets.yml` additionally requires `ACTIONS_ADMIN_TOKEN` to upload secrets from a runner. The GitHub connection used by this assistant cannot read or write repository secrets, so secret provisioning must be completed by the repository owner or by an already configured authorized workflow.
+The guarded workflow `.github/workflows/provision-signing-secrets.yml` requires two repository secrets: `ACTIONS_ADMIN_TOKEN` (a fine-grained PAT with Actions-secret write permission) and `RELEASE_KEYSTORE_BACKUP_PASSWORD` (at least 24 characters). It refuses to overwrite any existing signing secret, stores the four release-signing secrets, and uploads a password-encrypted PKCS12 backup as a private Actions artifact. Download the backup within 90 days and store it outside GitHub; retain the backup passphrase separately. The GitHub connection used by this assistant cannot write repository secrets, so the repository owner must add those two bootstrap secrets before the one-time workflow can succeed.
 
 **Do not overwrite an existing release keystore.** Every subsequent update must use the exact same key. Keep an encrypted offline backup of the PKCS12 file and passwords.
 
