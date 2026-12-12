@@ -52,6 +52,14 @@ jobs:
           else
             VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
           fi
+          if [[ ! "${VER_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version '${VER_NAME}'. Use a semantic version such as 1.2.3 or 1.2.3-rc.1."
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] && git ls-remote --exit-code --tags origin "refs/tags/v${VER_NAME}" >/dev/null 2>&1; then
+            echo "::error::Release tag v${VER_NAME} already exists. Choose a new version rather than silently replacing a published release."
+            exit 1
+          fi
           VER_CODE=$((1000 + GITHUB_RUN_NUMBER))
           echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
