@@ -526,6 +526,8 @@ fun ModelManagementScreen(
                                 ModelLifecycleState.READY -> BadgeTone.SUCCESS
                                 ModelLifecycleState.FAILED,
                                 ModelLifecycleState.INSUFFICIENT_RESOURCES -> BadgeTone.ERROR
+                                ModelLifecycleState.RUNTIME_NOT_INTEGRATED,
+                                ModelLifecycleState.CONFIGURATION_UNAVAILABLE -> BadgeTone.WARNING
                                 else -> BadgeTone.INFO
                             }
                         )
@@ -547,7 +549,7 @@ fun ModelManagementScreen(
                         Text("Context Window: ${inferenceStatus.descriptor.contextWindowTokens} tokens")
                         Text("Approx Artifact Size: ${DateTimeUtils.formatBytes(inferenceStatus.descriptor.approxSizeBytes)}")
                         Text("Licence: ${inferenceStatus.descriptor.licence}")
-                        Text("Cactus JNI Library Bundled: ${if (inferenceStatus.cactusNativeLoaded) "Yes (libcactus.so loaded)" else "Not bundled in APK"}", style = MaterialTheme.typography.bodySmall)
+                        Text("Cactus native library present: ${if (inferenceStatus.cactusNativeLoaded) "Yes" else "No"}; Kotlin/JNI model lifecycle: ${if (com.askdube.core.ai.CactusNativeBridge.RUNTIME_API_INTEGRATED) "Integrated" else "Not integrated"}", style = MaterialTheme.typography.bodySmall)
                         inferenceStatus.artifactSha256?.let { sha ->
                             Text("Artifact SHA-256: $sha", style = MaterialTheme.typography.bodySmall)
                         }
@@ -568,7 +570,13 @@ fun ModelManagementScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOADING) {
+                        if (inferenceStatus.lifecycleState == ModelLifecycleState.RUNTIME_NOT_INTEGRATED) {
+                            Text(
+                                "Model download and initialisation are disabled until a compatible Cactus runtime, JNI lifecycle binding, immutable model revision and verified SHA-256 digest are integrated.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOADING) {
                             SecondaryOutlinedButton("Pause Download", onPauseDownload, Modifier.weight(1f))
                         } else if (!inferenceStatus.artifactPresentOnDisk) {
                             PrimaryNavyButton(
