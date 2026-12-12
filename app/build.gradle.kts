@@ -15,6 +15,15 @@ val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
     file(releaseKeystorePath).exists()
 
+val releaseBuildRequested = gradle.startParameter.taskNames.any { taskName ->
+    taskName.contains("release", ignoreCase = true)
+}
+if (releaseBuildRequested && !hasReleaseSigning) {
+    throw GradleException(
+        "Release signing is mandatory. Configure the persistent release keystore and all signing environment variables; unsigned release builds are refused."
+    )
+}
+
 android {
     namespace = "com.askdube"
     compileSdk = 36
