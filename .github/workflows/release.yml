@@ -114,24 +114,31 @@ jobs:
       - name: Verify signed APK identity and signature
         env:
           EXPECTED_APPLICATION_ID: com.aistudio.askdube.legalza
+          EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/release/app-release.apk"
+          AAB="app/build/outputs/bundle/release/app-release.aab"
           test -s "$APK"
+          test -s "$AAB"
           BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           test -x "$BUILD_TOOLS/apksigner"
           test -x "$BUILD_TOOLS/aapt"
+          test -x "$BUILD_TOOLS/zipalign"
+          "$BUILD_TOOLS/zipalign" -c -v 4 "$APK"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee "${RUNNER_TEMP}/apk-signature.txt"
-          "$BUILD_TOOLS/aapt" dump badging "$APK" | grep -F "package: name='$EXPECTED_APPLICATION_ID'"
+          BADGING="$("$BUILD_TOOLS/aapt" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -F "package: name='$EXPECTED_APPLICATION_ID' versionCode='$EXPECTED_VERSION_CODE' versionName='$EXPECTED_VERSION_NAME'"
           grep -q "Verified using v2 scheme" "${RUNNER_TEMP}/apk-signature.txt"
-          jarsigner -verify -strict app/build/outputs/bundle/release/app-release.aab
+          jarsigner -verify -strict "$AAB"
 
       - name: Stage signed artifacts & generate SHA-256 checksums
         id: artifacts
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/AskDube-${{ steps.version.outputs.version_name }}-signed.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/AskDube-${{ steps.version.outputs.version_name }}.apk"
           cp app/build/outputs/bundle/release/app-release.aab "dist/AskDube-${{ steps.version.outputs.version_name }}.aab"
           (cd dist && sha256sum * > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
@@ -148,7 +155,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: ${{ github.event_name == 'push' || github.event.inputs.publish_github_release == 'true' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: AskDube ${{ steps.version.outputs.version_name }}
