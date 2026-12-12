@@ -1,21 +1,36 @@
 # AskDube — Native Android Legal Intelligence & Litigation Workspace
 
-AskDube is a privacy-first, offline-first native Android application built with Kotlin, Jetpack Compose, Material 3 (`NavigationSuiteScaffold` & `WindowSizeClass`), Room/SQLite FTS4, WorkManager, Android Keystore AES-256-GCM, AndroidX `BiometricPrompt`, and Jetpack `CredentialManager` for South African criminal and civil litigation practice.
+AskDube is a native Android application built with Kotlin, Jetpack Compose, Material 3, Room/SQLite FTS4, WorkManager, Android Keystore, AndroidX BiometricPrompt, and Jetpack Credential Manager. It is intended as a South African criminal and civil litigation workspace.
 
-## Key Capabilities
-- **Adaptive Compact & Expanded Shell:** Single-pane mobile layout and dual-pane tablet/foldable layouts across Home, Chat, Matters (`13` tabs/sections + Chronology Timeline toggle), Document Library (`9` state/format filters + page-by-page `PdfRenderer` + manual OCR transcription + version history), and More.
-- **Versioned Prompt, Policy & Skill Runtime:** Dynamic asset loader (`SkillRegistry`) with SHA-256 verification across system prompts, 5 safety policies, 5 JSON schemas, and 17 legal skills (`assets/prompts/manifest.json`).
-- **On-Device AI Governor & Local RAG:** Explicit `Qwen3-0.6B` / Cactus JNI lifecycle (`LocalInferenceManager`) with `4 GB` RAM governance, resumable HTTP `Range` downloads, matter-scoped FTS4 passage retrieval, and `PromptInjectionSanitizer`.
-- **9-Stage Deterministic Forensic Audit:** Persists step ledger (`WorkflowStepEntity`), chronologies, SHA-256 evidence register, obligations, `BigDecimal` ZAR financial ledger, admissions/denials with `withoutPrejudiceFlag`, South African statutory/case citations, and cross-document contradiction candidates.
-- **Drafting Studio & Multi-Format Export:** 19 South African templates across 12 categories (with unverified seed warnings), Find/Replace, QA placeholder & court checks, explicit practitioner approval, and SAF export to **PDF, Markdown, TXT, safe escaped HTML, RTF, and CSV** with SHA-256 `ExportArtifactEntity` logging.
-- **Cloudflare Research & WebAuthn Gateway (`backend/research-gateway/`):** De-identified legal research across Brave, Exa, and SA official sources (`saflii.org`, `gov.za`, `judiciary.org.za`) plus WebAuthn passkey registration/login verification.
-- **Zero-Knowledge Encrypted Cloud Sync:** Client-side `AKD1` AES-256-GCM encryption before WorkManager uploads to S3/R2/B2/MinIO (AWS SigV4) and OAuth PKCE client placeholders, with persistent sync job tracking and conflict resolution (`KEEP_BOTH`, `KEEP_LOCAL`, `KEEP_REMOTE`).
-- **Automated CI/CD & Signing:** GitHub Actions workflows (`.github/workflows/ci.yml`, `release.yml`, `provision-signing-secrets.yml`) and `scripts/generate-release-keystore.sh`.
+## Implemented application areas
+
+- **Native workspace shell:** Home, Chat, Matters, Library, More, Research, Forensics, Drafting, Reports, Workflows, Cloud Connections, Model Management, Settings and Diagnostics.
+- **Local persistence:** Room entities and DAOs for matters, documents, conversations, drafts, workflow records, research records, evidence, chronology, obligations, financial entries, sync jobs and audit events.
+- **Document handling:** SAF import, file-type checks, extraction for selected text/document formats, PDF page rendering, local FTS4 indexing, source metadata, version records and manual transcription assistance.
+- **Legal workflow scaffolding:** Deterministic forensic checks, chronology/evidence/obligation/financial registers, draft templates, draft QA warnings, explicit approval state and multiple export formats.
+- **Research gateway:** Cloudflare Worker endpoints for minimised legal search, allow-listed South African legal-source retrieval, provider abstraction, request limits and basic PII pattern detection.
+- **Local security primitives:** Android Keystore AES-GCM helpers, encrypted S3 credentials, encrypted cloud-object envelopes, local BiometricPrompt reauthentication and app backup disabled in the manifest.
+- **CI/CD:** GitHub Actions workflows for Android tests, lint, debug APK assembly, gateway tests and a separately gated signed-release process.
+
+## Important limitations — do not treat as production-ready
+
+The following requirements remain incomplete and are deliberately disclosed:
+
+1. **Local AI inference is not integrated.** The repository does not contain a verified Cactus Android runtime binding or a pinned compatible Cactus model artifact. The current Qwen-labelled download URL points to a GGUF artifact while the local filename uses a `.cactus` extension. The current legal response path is deterministic application logic plus local retrieval, not neural model output. Do not rely on it as an AI legal analyst.
+2. **Local matter content is not encrypted at rest by the application.** Imported originals are copied as ordinary files under app-private storage; extracted previews and FTS4 chunks are stored in Room. Keystore encryption is currently used for selected configuration and cloud-object operations, not the complete local document/database store.
+3. **Passkeys are not available.** The gateway issues challenge-shaped responses but does not validate WebAuthn signatures, bind durable challenges, prevent replay or persist verified credentials. The app disables registration/sign-in until that server-side work exists.
+4. **Cloud-drive OAuth adapters are incomplete.** Google Drive, OneDrive/SharePoint and Dropbox authorization/data operations are not fully implemented. Do not treat those providers as connected or usable.
+5. **Offline OCR is unavailable.** Scanned-document OCR is not bundled; the app must report this and may offer manual transcription only.
+6. **Target-device acceptance has not been performed.** Redmi 15C 4G cold/warm launch, memory, thermal, OCR, inference and workflow measurements remain untested.
+7. **A signed release requires persistent repository signing secrets.** The release workflow now refuses to publish an unsigned APK. No signing key is committed to the repository.
+
+These limitations mean this repository is an engineering build, not a production-ready legal-data system. Do not place privileged or highly confidential client material into it until the local-storage encryption, security, and target-device acceptance gates are completed.
 
 ## Documentation
+
+- Product and engineering requirements: `AskDube_PRODUCT_BRIEF.md`, `AGENTS.md`
+- Frontend specification: `FRONTEND_UI_UX_PRODUCT_BRIEF.md`
 - Architecture: `docs/architecture/`
-- Security & Key Management: `docs/security/`
-- POPIA & Data Minimisation: `docs/privacy/`
-- Release CI/CD & Cloudflare Gateway: `docs/operations/`
-- Test Plan & Redmi 15C Validation: `docs/testing/`
-- Decisions: `docs/decisions/`
+- Security and privacy: `docs/security/`, `docs/privacy/`
+- Release and operations: `docs/operations/`
+- Tests and target-device validation: `docs/testing/`
