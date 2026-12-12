@@ -31,16 +31,15 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Provision ephemeral CI debug keystore at the Android module path
+      - name: Provision ephemeral CI debug keystore at the Gradle root-project path
         run: |
           set -euo pipefail
-          mkdir -p app
-          if [[ ! -f app/debug.keystore && -f debug.keystore.base64 ]]; then
-            base64 --decode debug.keystore.base64 > app/debug.keystore
+          if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
           fi
-          if [[ ! -f app/debug.keystore ]]; then
+          if [[ ! -f debug.keystore ]]; then
             keytool -genkeypair -v \
-              -keystore app/debug.keystore \
+              -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
@@ -49,7 +48,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          test -s app/debug.keystore
+          test -s debug.keystore
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
