@@ -137,7 +137,7 @@ class ForensicsAndCryptoTest {
                 endpoint = "https://s3.af-south-1.amazonaws.com",
                 region = "af-south-1",
                 bucket = "askdube-vault",
-                accessKeyId = "AKIAIOSFODNN7EXAMPLE",
+                accessKeyId = "EXAMPLEACCESSKEY0001",
                 secretAccessKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
             )
         )
@@ -152,7 +152,7 @@ class ForensicsAndCryptoTest {
             dateOverride = Date(1_700_000_000_000L)
         )
         val auth = headers["Authorization"].orEmpty()
-        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/"))
+        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=EXAMPLEACCESSKEY0001/"))
         assertTrue(auth.contains("/af-south-1/s3/aws4_request"))
         assertTrue(headers.containsKey("x-amz-date"))
         assertTrue(headers.containsKey("x-amz-content-sha256"))
