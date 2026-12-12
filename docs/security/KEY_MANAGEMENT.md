@@ -27,6 +27,11 @@ A single persistent PKCS12 keystore must be generated once and retained in an en
 
 Preferred setup is to run `scripts/generate-release-keystore.sh` on a trusted machine with GitHub CLI authenticated for repository Actions-secret administration. This keeps the generated keystore and password summary locally available for secure backup while the script uploads the required secrets.
 
-The optional GitHub Actions provisioning workflow requires a repository secret named `ACTIONS_ADMIN_TOKEN` with permission to write repository Actions secrets. The connected GitHub integration cannot access or write repository secrets. The provisioning workflow therefore fails safely when this token is absent.
+The guarded GitHub Actions provisioning workflow requires two repository secrets before it will generate a key:
+
+- `ACTIONS_ADMIN_TOKEN`: a fine-grained PAT with permission to write repository Actions secrets.
+- `RELEASE_KEYSTORE_BACKUP_PASSWORD`: a strong passphrase of at least 24 characters, stored separately in a password manager.
+
+The workflow refuses to generate or overwrite a key if any of the four release-signing secrets already exists. After generation, it encrypts a PKCS12 backup with AES-256-CBC/PBKDF2 and uploads that encrypted backup as a private Actions artifact (90-day retention). Download it promptly and store it in a separate secure backup location. Keep the backup passphrase separately. The connected GitHub integration cannot access or write repository secrets, so the bootstrap fails safely when either required secret is absent.
 
 Never commit release keys, passwords, tokens or unencrypted signing backups. Never overwrite an existing release key; doing so breaks update compatibility for already-installed APKs.
