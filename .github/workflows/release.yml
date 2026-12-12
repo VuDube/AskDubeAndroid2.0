@@ -33,7 +33,7 @@ jobs:
           java-version: '21'
 
       - name: Set up Node.js 20 & verify gateway tests
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '22.18.0'
       - run: node --experimental-strip-types --test backend/research-gateway/test/gateway.test.mjs
