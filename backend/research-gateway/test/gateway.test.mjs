@@ -135,6 +135,29 @@ test("Passkey routes require RP config and return WebAuthn challenge when config
   assert.ok(payload.publicKeyCredentialCreationOptions.challenge.length > 20);
 });
 
+test("Passkey verification fails closed until a real WebAuthn relying party is deployed", async () => {
+  clearRateLimitsForTesting();
+  const env = { PASSKEY_RP_ID: "askdube.legal", PASSKEY_ORIGIN: "https://askdube.legal" };
+  for (const route of [
+    "/v1/auth/passkeys/register/verify",
+    "/v1/auth/passkeys/login/verify",
+  ]) {
+    const res = await handleRequest(
+      new Request(`https://gateway.example.workers.dev${route}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credentialJson: JSON.stringify({ id: "untrusted", response: {} }) }),
+      }),
+      env
+    );
+    assert.equal(res.status, 501);
+    const body = await res.json();
+    assert.equal(body.ok, false);
+    assert.equal(body.verified, false);
+    assert.match(body.error, /cryptographic signature verification/i);
+  }
+});
+
 test("Rate limiter enforces max requests per minute", async () => {
   clearRateLimitsForTesting();
   const makeReq = () =>
