@@ -4,8 +4,8 @@
 
     <style name="Theme.AskDube.Splash" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/askdube_primary_navy</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_askdube_splash</item>
-        <item name="windowSplashScreenAnimationDuration">250</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_askdube_splash_animated</item>
+        <item name="windowSplashScreenAnimationDuration">1600</item>
         <item name="postSplashScreenTheme">@style/Theme.AskDube</item>
     </style>
 </resources>
