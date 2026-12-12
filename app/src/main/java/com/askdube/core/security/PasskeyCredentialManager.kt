@@ -16,7 +16,8 @@ import java.net.URL
 enum class PasskeyBackendState {
     BACKEND_NOT_CONFIGURED,
     READY_FOR_REGISTRATION,
-    REGISTERED
+    REGISTERED,
+    VERIFICATION_NOT_IMPLEMENTED
 }
 
 data class PasskeyRegistrationOutcome(
@@ -34,7 +35,9 @@ object PasskeyCredentialManager {
 
     fun inspectBackendState(gatewayBaseUrl: String, hasRegisteredPasskey: Boolean): PasskeyBackendState {
         if (gatewayBaseUrl.isBlank()) return PasskeyBackendState.BACKEND_NOT_CONFIGURED
-        return if (hasRegisteredPasskey) PasskeyBackendState.REGISTERED else PasskeyBackendState.READY_FOR_REGISTRATION
+        // The current gateway only issues challenges; it does not validate WebAuthn
+        // signatures or persist credentials. Never advertise a configured URL as ready.
+        return PasskeyBackendState.VERIFICATION_NOT_IMPLEMENTED
     }
 
     suspend fun registerPasskey(
@@ -65,7 +68,11 @@ object PasskeyCredentialManager {
                 .put("credentialJson", response.registrationResponseJson)
                 .toString()
         )
-        val credentialId = JSONObject(verifyResult).optString("credentialId")
+        val verifyObj = JSONObject(verifyResult)
+        require(verifyObj.optBoolean("ok", false) && verifyObj.optBoolean("verified", false)) {
+            "The relying-party gateway did not verify this WebAuthn registration. No passkey was enrolled."
+        }
+        val credentialId = verifyObj.optString("credentialId")
             .ifBlank { JSONObject(response.registrationResponseJson).optString("id", "rp-credential") }
 
         PasskeyRegistrationOutcome(
@@ -103,8 +110,8 @@ object PasskeyCredentialManager {
                 .toString()
         )
         val verifyObj = JSONObject(verifyBody)
-        if (!verifyObj.optBoolean("ok", false)) {
-            error("Relying-party gateway rejected passkey assertion.")
+        if (!verifyObj.optBoolean("ok", false) || !verifyObj.optBoolean("verified", false)) {
+            error("The relying-party gateway did not cryptographically verify this WebAuthn assertion.")
         }
         verifyObj.optString("credentialId").ifBlank { "verified-passkey" }
     }

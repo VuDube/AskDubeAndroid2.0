@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: askdube-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   android-verify-and-debug-apk:
     name: Android Unit/Robolectric Tests, Lint & Debug APK
@@ -19,9 +23,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Secret leak guard (no committed signing secrets or API tokens)
+        shell: bash
         run: |
-          if grep -rnIE --exclude-dir=.git --exclude-dir=.gradle --exclude-dir=docs --exclude-dir=.github "AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY" .; then
-            echo "ERROR: Potential credential or private key detected in tracked files."
+          set -euo pipefail
+          if grep -rnIE --exclude-dir=.git --exclude-dir=.gradle --exclude-dir=docs --exclude-dir=.github \
+            'AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' .; then
+            echo "ERROR: Potential credential or private key detected in application/configuration files."
             exit 1
           fi
 
@@ -31,11 +38,19 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Provision debug keystore if generated base64 exists
+      - name: Generate ephemeral CI-only debug keystore
         run: |
-          if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          if [[ ! -f debug.keystore ]]; then
+            keytool -genkeypair -noprompt \
+              -storetype JKS \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
+          chmod 600 debug.keystore
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -64,6 +79,7 @@ jobs:
             debug-apk.sha256
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
+          if-no-files-found: error
 
   cloudflare-gateway-verify:
     name: Cloudflare Research Gateway Tests
@@ -72,10 +88,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 24 (native TypeScript type stripping)
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Run Gateway unit & safety tests
-        run: node --test backend/research-gateway/test/gateway.test.mjs
+        working-directory: backend/research-gateway
+        run: node --test test/gateway.test.mjs

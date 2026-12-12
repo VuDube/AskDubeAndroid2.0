@@ -526,6 +526,8 @@ fun ModelManagementScreen(
                                 ModelLifecycleState.READY -> BadgeTone.SUCCESS
                                 ModelLifecycleState.FAILED,
                                 ModelLifecycleState.INSUFFICIENT_RESOURCES -> BadgeTone.ERROR
+                                ModelLifecycleState.RUNTIME_NOT_INTEGRATED,
+                                ModelLifecycleState.CONFIGURATION_UNAVAILABLE -> BadgeTone.WARNING
                                 else -> BadgeTone.INFO
                             }
                         )
@@ -547,7 +549,7 @@ fun ModelManagementScreen(
                         Text("Context Window: ${inferenceStatus.descriptor.contextWindowTokens} tokens")
                         Text("Approx Artifact Size: ${DateTimeUtils.formatBytes(inferenceStatus.descriptor.approxSizeBytes)}")
                         Text("Licence: ${inferenceStatus.descriptor.licence}")
-                        Text("Cactus JNI Library Bundled: ${if (inferenceStatus.cactusNativeLoaded) "Yes (libcactus.so loaded)" else "Not bundled in APK"}", style = MaterialTheme.typography.bodySmall)
+                        Text("Cactus native library present: ${if (inferenceStatus.cactusNativeLoaded) "Yes" else "No"}; Kotlin/JNI model lifecycle: ${if (com.askdube.core.ai.CactusNativeBridge.RUNTIME_API_INTEGRATED) "Integrated" else "Not integrated"}", style = MaterialTheme.typography.bodySmall)
                         inferenceStatus.artifactSha256?.let { sha ->
                             Text("Artifact SHA-256: $sha", style = MaterialTheme.typography.bodySmall)
                         }
@@ -568,7 +570,13 @@ fun ModelManagementScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOADING) {
+                        if (inferenceStatus.lifecycleState == ModelLifecycleState.RUNTIME_NOT_INTEGRATED) {
+                            Text(
+                                "Model download and initialisation are disabled until a compatible Cactus runtime, JNI lifecycle binding, immutable model revision and verified SHA-256 digest are integrated.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOADING) {
                             SecondaryOutlinedButton("Pause Download", onPauseDownload, Modifier.weight(1f))
                         } else if (!inferenceStatus.artifactPresentOnDisk) {
                             PrimaryNavyButton(
@@ -692,28 +700,34 @@ fun SettingsScreen(
                                 PasskeyBackendState.BACKEND_NOT_CONFIGURED -> "Relying Party Gateway Not Configured"
                                 PasskeyBackendState.READY_FOR_REGISTRATION -> "Relying Party Ready — No Passkey Enrolled"
                                 PasskeyBackendState.REGISTERED -> "Passkey Enrolled (${passkeys.size})"
+                                PasskeyBackendState.VERIFICATION_NOT_IMPLEMENTED -> "Server Verification Not Implemented"
                             },
                             tone = when (passkeyState) {
                                 PasskeyBackendState.REGISTERED -> BadgeTone.SUCCESS
                                 PasskeyBackendState.READY_FOR_REGISTRATION -> BadgeTone.INFO
+                                PasskeyBackendState.VERIFICATION_NOT_IMPLEMENTED -> BadgeTone.WARNING
                                 PasskeyBackendState.BACKEND_NOT_CONFIGURED -> BadgeTone.NEUTRAL
                             },
                             iconOverride = Icons.Default.Fingerprint
                         )
                         Text(
-                            "Passkeys require a configured Cloudflare Research Gateway HTTPS URL acting as the WebAuthn Relying Party.",
+                            if (passkeyState == PasskeyBackendState.VERIFICATION_NOT_IMPLEMENTED) {
+                                "Passkey registration and sign-in are disabled. The current gateway issues challenges but does not yet validate WebAuthn signatures, bind challenges to sessions, prevent replay, or persist verified credentials."
+                            } else {
+                                "Passkeys require a configured Cloudflare Research Gateway HTTPS URL with complete server-side WebAuthn verification."
+                            },
                             style = MaterialTheme.typography.bodySmall
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SecondaryOutlinedButton(
                                 text = "Register Passkey",
-                                enabled = passkeyState != PasskeyBackendState.BACKEND_NOT_CONFIGURED,
+                                enabled = passkeyState == PasskeyBackendState.READY_FOR_REGISTRATION,
                                 onClick = onRegisterPasskey,
                                 modifier = Modifier.weight(1f)
                             )
                             SecondaryOutlinedButton(
                                 text = "Verify Passkey",
-                                enabled = passkeys.isNotEmpty() && passkeyState != PasskeyBackendState.BACKEND_NOT_CONFIGURED,
+                                enabled = passkeys.isNotEmpty() && passkeyState == PasskeyBackendState.REGISTERED,
                                 onClick = onAuthenticatePasskey,
                                 modifier = Modifier.weight(1f)
                             )

@@ -27,6 +27,7 @@ import java.net.URL
 enum class ModelLifecycleState {
     NOT_INSTALLED,
     CONFIGURATION_UNAVAILABLE,
+    RUNTIME_NOT_INTEGRATED,
     DOWNLOADING,
     DOWNLOAD_PAUSED,
     VERIFYING,
@@ -41,15 +42,15 @@ enum class ModelLifecycleState {
 
 data class ModelDescriptor(
     val modelId: String = "Qwen3-0.6B",
-    val pinnedRevision: String = "Cactus-Compute/Qwen3-0.6B-Q4 (pinned manifest pending release digest)",
-    val runtimeName: String = "Cactus Compute Android SDK (ARM64 JNI)",
-    val quantisation: String = "Q4_0 / Cactus Quantised (ARM64)",
-    val approxSizeBytes: Long = 450_000_000L,
+    val pinnedRevision: String = "Not pinned — compatible Cactus artifact not verified",
+    val runtimeName: String = "Cactus Android JNI — integration pending",
+    val quantisation: String = "Unverified — do not download or infer",
+    val approxSizeBytes: Long = 0L,
     val minRamBytes: Long = 1_200_000_000L,
     val contextWindowTokens: Int = 2048,
-    val licence: String = "Apache-2.0 (Qwen3-0.6B)",
-    val artifactFileName: String = "qwen3-0.6b-q4.cactus",
-    val defaultSourceUrl: String = "https://huggingface.co/Cactus-Compute/Qwen3-0.6B-Instruct-GGUF/resolve/main/qwen3-0.6b-q4_k_m.gguf"
+    val licence: String = "Not verified — model artifact not selected",
+    val artifactFileName: String = "qwen3-0.6b-unverified.model",
+    val defaultSourceUrl: String = ""
 )
 
 data class InferenceStatusSnapshot(
@@ -79,6 +80,10 @@ sealed interface InferenceStreamEvent {
  * and ready for ARM64 execution. Never pretends native inference is active when absent.
  */
 object CactusNativeBridge {
+    // The repository currently has no Cactus Kotlin/JNI lifecycle bindings. Merely loading
+    // a shared object cannot initialise a model or execute inference.
+    const val RUNTIME_API_INTEGRATED = false
+
     fun isNativeLibraryBundled(): Boolean {
         return runCatching {
             System.loadLibrary("cactus")
@@ -119,6 +124,7 @@ class LocalInferenceManager(
 
         val state = when {
             !telemetry.isArm64Supported -> ModelLifecycleState.CONFIGURATION_UNAVAILABLE
+            !CactusNativeBridge.RUNTIME_API_INTEGRATED -> ModelLifecycleState.RUNTIME_NOT_INTEGRATED
             exists && modelInitialisedInMemory && nativeBundled -> ModelLifecycleState.READY
             exists -> ModelLifecycleState.INSTALLED
             partFile.exists() && partFile.length() > 0L -> ModelLifecycleState.DOWNLOAD_PAUSED
@@ -132,6 +138,8 @@ class LocalInferenceManager(
         val detail = when (state) {
             ModelLifecycleState.CONFIGURATION_UNAVAILABLE ->
                 "Device ABI (${telemetry.supportedAbis.joinToString()}) is not ARM64; Cactus ARM64 inference unavailable."
+            ModelLifecycleState.RUNTIME_NOT_INTEGRATED ->
+                "Cactus Kotlin/JNI model lifecycle is not integrated and no compatible model artifact is pinned. Model download and inference are disabled; local FTS4 retrieval and deterministic tools remain available."
             ModelLifecycleState.READY ->
                 "Model loaded in RAM (${DateTimeUtils.formatBytes(modelFile.length())}) • Cactus JNI active."
             ModelLifecycleState.INSTALLED ->
@@ -161,7 +169,15 @@ class LocalInferenceManager(
 
     suspend fun downloadModel(sourceUrl: String = descriptor.defaultSourceUrl, expectedSha256: String? = null): Result<Unit> =
         withContext(Dispatchers.IO) {
+            if (!CactusNativeBridge.RUNTIME_API_INTEGRATED) {
+                return@withContext Result.failure(IllegalStateException(
+                    "Model download is disabled until the Cactus runtime binding, compatible model artifact and immutable SHA-256 manifest are verified."
+                ))
+            }
             runCatching {
+                require(!expectedSha256.isNullOrBlank() && expectedSha256.matches(Regex("[A-Fa-f0-9]{64}"))) {
+                    "A pinned 64-character SHA-256 digest is required before model download."
+                }
                 val telemetry = DeviceTelemetry.inspect(context)
                 require(telemetry.isArm64Supported) {
                     "ARM64 CPU required for Cactus Qwen3-0.6B inference."
@@ -262,6 +278,9 @@ class LocalInferenceManager(
 
     suspend fun initialiseModel(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            require(CactusNativeBridge.RUNTIME_API_INTEGRATED) {
+                "Cactus model initialisation is disabled until the real JNI lifecycle API is integrated and tested."
+            }
             val telemetry = DeviceTelemetry.inspect(context)
             val modelFile = File(modelsDir, descriptor.artifactFileName)
             require(modelFile.exists() && modelFile.length() > 1_000_000L) {

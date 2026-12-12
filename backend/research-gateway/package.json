@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "AskDube Cloudflare Workers Research & Passkey Gateway (zero client-embedded secrets).",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "test": "node --test test/gateway.test.mjs",
     "dev": "wrangler dev",

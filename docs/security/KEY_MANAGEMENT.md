@@ -1,15 +1,37 @@
 # Key Management & Automated Release Signing
 
-## 1. Runtime Data Encryption Key
-- **Keystore Provider:** `AndroidKeyStore`
-- **Alias:** `askdube_master_aes256_gcm`
-- **Cipher:** `AES/GCM/NoPadding` (256-bit key, 96-bit random IV per encryption call)
-- **Usage:** Encrypts S3 credentials, OAuth configuration JSON, and cloud vault backup blobs prior to upload.
+## 1. Android Keystore data-encryption helper
 
-## 2. Android APK / AAB Signing Keys
-To preserve update compatibility across all releases of `com.aistudio.askdube.legalza` **without violating `AGENTS.md §2.5`** (never commit private signing keys or passwords to git):
+- Provider: Android Keystore.
+- Actual key alias: `askdube_vault_master_aes256`.
+- Cipher: AES-256-GCM.
+- Current usage: selected configuration values and AKD1 cloud-object envelope encryption.
 
-1. **Debug builds:** Use the repository's `debug.keystore` / `debug.keystore.base64` via `signingConfigs.debugConfig` (untouched).
-2. **Release builds:** `app/build.gradle.kts` reads `RELEASE_KEYSTORE_PATH`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` from environment variables.
-3. **Automated Provisioning:** Run `./scripts/generate-release-keystore.sh` once (or trigger `.github/workflows/provision-signing-secrets.yml`) to create a 4096-bit RSA PKCS12 keystore (`askdube-release.p12`) valid for 25 years and register the 4 `RELEASE_KEYSTORE_*` secrets in GitHub Repository Secrets.
-4. **Update Continuity:** Every `v*` tag push or manual release workflow run decodes the exact same `RELEASE_KEYSTORE_BASE64` secret in an ephemeral runner directory, signs both `.apk` and `.aab`, publishes SHA-256 checksums, and deletes the temporary keystore file in `if: always()`.
+**Important:** Imported local document originals and Room/FTS4 content are not currently encrypted at the application layer. Do not interpret the existence of this key as proof that the local vault or database is encrypted.
+
+## 2. Android debug signing
+
+- The CI workflow creates a temporary debug keystore for the debug verification APK only.
+- The generated debug key is ephemeral and is not committed or reused for production releases.
+- `.gitignore` excludes all keystore formats, including `debug.keystore`.
+
+## 3. Android release signing
+
+The release build reads these GitHub repository secrets:
+- `RELEASE_KEYSTORE_BASE64`
+- `RELEASE_KEYSTORE_PASSWORD`
+- `RELEASE_KEY_ALIAS`
+- `RELEASE_KEY_PASSWORD`
+
+A single persistent PKCS12 keystore must be generated once and retained in an encrypted offline backup. The same key must sign every subsequent update to application ID `com.aistudio.askdube.legalza`.
+
+Preferred setup is to run `scripts/generate-release-keystore.sh` on a trusted machine with GitHub CLI authenticated for repository Actions-secret administration. This keeps the generated keystore and password summary locally available for secure backup while the script uploads the required secrets.
+
+The guarded GitHub Actions provisioning workflow requires two repository secrets before it will generate a key:
+
+- `ACTIONS_ADMIN_TOKEN`: a fine-grained PAT with permission to write repository Actions secrets.
+- `RELEASE_KEYSTORE_BACKUP_PASSWORD`: a strong passphrase of at least 24 characters, stored separately in a password manager.
+
+The workflow refuses to generate or overwrite a key if any of the four release-signing secrets already exists. After generation, it encrypts a PKCS12 backup with AES-256-CBC/PBKDF2 and uploads that encrypted backup as a private Actions artifact (90-day retention). Download it promptly and store it in a separate secure backup location. Keep the backup passphrase separately. The connected GitHub integration cannot access or write repository secrets, so the bootstrap fails safely when either required secret is absent.
+
+Never commit release keys, passwords, tokens or unencrypted signing backups. Never overwrite an existing release key; doing so breaks update compatibility for already-installed APKs.
