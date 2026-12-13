@@ -330,7 +330,7 @@ fun CloudConnectionsScreen(
     var oauthEditingProvider by remember { mutableStateOf<CloudProviderEntity?>(null) }
 
     Scaffold(
-        topBar = { AskDubeTopBar(title = "Cloud Storage & Sync", subtitle = "Zero-Knowledge Keystore Envelope", onBack = onBack) }
+        topBar = { AskDubeTopBar(title = "Cloud Storage & Sync", subtitle = "Setup preview • Secure sync not yet enabled", onBack = onBack) }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -342,7 +342,7 @@ fun CloudConnectionsScreen(
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Text(
-                        text = "Confidential files are encrypted locally with Android Keystore AES-256-GCM before upload. OAuth drives require registered public PKCE Client IDs; S3/R2/B2 buckets use AWS SigV4 with encrypted local credentials.",
+                        text = "Cloud backup and sync are currently locked. The existing document-ingestion path still stores plaintext originals and extracted text locally, and portable vault-key recovery is not implemented. Do not upload confidential legal material through this screen yet. Provider-specific sign-in, encrypted streaming, recovery and restore tests must pass before sync can be enabled.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(12.dp)
                     )
