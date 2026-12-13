@@ -89,12 +89,17 @@ object KeystoreCryptoManager {
     }
 
     fun encryptString(plaintext: String): Result<String> = runCatching {
-        ensureMasterKey()
+        val status = ensureMasterKey()
+        check(status.keystoreAvailable && status.masterKeyExists) {
+            status.errorSummary ?: "Android Keystore master key unavailable."
+        }
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val secretKey = keyStore.getKey(MASTER_KEY_ALIAS, null) as SecretKey
+        val secretKey = keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
+            ?: throw AppError.EncryptionFailed("Android Keystore master key unavailable.")
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val iv = cipher.iv
+        check(iv.size == 12) { "Unexpected AES-GCM IV length." }
         val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         val combined = ByteArray(1 + iv.size + ciphertext.size)
         combined[0] = iv.size.toByte()
@@ -104,12 +109,18 @@ object KeystoreCryptoManager {
     }
 
     fun decryptString(encodedPayload: String): Result<String> = runCatching {
+        require(encodedPayload.isNotBlank()) { "Encrypted payload is empty." }
         val combined = Base64.decode(encodedPayload, Base64.NO_WRAP)
+        require(combined.size >= 1 + 12 + 16) { "Encrypted payload is truncated." }
         val ivLength = combined[0].toInt() and 0xFF
+        require(ivLength == 12 && combined.size >= 1 + ivLength + 16) {
+            "Encrypted payload has an invalid AES-GCM structure."
+        }
         val iv = combined.copyOfRange(1, 1 + ivLength)
         val ciphertext = combined.copyOfRange(1 + ivLength, combined.size)
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val secretKey = keyStore.getKey(MASTER_KEY_ALIAS, null) as SecretKey
+        val secretKey = keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
+            ?: throw AppError.DecryptionFailed("Android Keystore master key unavailable.")
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
         String(cipher.doFinal(ciphertext), Charsets.UTF_8)
@@ -125,56 +136,67 @@ object KeystoreCryptoManager {
      */
     fun encryptEnvelope(plaintextBytes: ByteArray, explicitKek: SecretKey? = null): Result<ByteArray> = runCatching {
         val dekBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val dekSpec = SecretKeySpec(dekBytes, "AES")
+        try {
+            val dekSpec = SecretKeySpec(dekBytes, "AES")
+            val dataIv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            val dataCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            dataCipher.init(Cipher.ENCRYPT_MODE, dekSpec, GCMParameterSpec(GCM_TAG_LENGTH_BITS, dataIv))
+            val ciphertext = dataCipher.doFinal(plaintextBytes)
 
-        val dataIv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val dataCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-        dataCipher.init(Cipher.ENCRYPT_MODE, dekSpec, GCMParameterSpec(GCM_TAG_LENGTH_BITS, dataIv))
-        val ciphertext = dataCipher.doFinal(plaintextBytes)
+            val kek = explicitKek ?: run {
+                val status = ensureMasterKey()
+                check(status.keystoreAvailable && status.masterKeyExists) {
+                    status.errorSummary ?: "Android Keystore master key unavailable."
+                }
+                val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
+                    ?: throw AppError.EncryptionFailed("Android Keystore master key unavailable.")
+            }
+            require(kek.algorithm.equals("AES", ignoreCase = true)) { "AES wrapping key required." }
 
-        val kek = explicitKek ?: run {
-            ensureMasterKey()
-            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
-                ?: throw AppError.EncryptionFailed("Android Keystore master key unavailable.")
+            val wrapCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            if (explicitKek != null) {
+                val wrapIv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+                wrapCipher.init(Cipher.ENCRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_LENGTH_BITS, wrapIv))
+            } else {
+                wrapCipher.init(Cipher.ENCRYPT_MODE, kek)
+            }
+            val wrapIv = wrapCipher.iv
+            check(wrapIv.size == 12) { "Unexpected AES-GCM wrapping IV length." }
+            val wrappedDek = wrapCipher.doFinal(dekBytes)
+            check(wrappedDek.size == 48) { "Unexpected wrapped DEK length." }
+
+            val total = 4 + 1 + wrapIv.size + 2 + wrappedDek.size + 1 + dataIv.size + ciphertext.size
+            ByteBuffer.allocate(total).apply {
+                put(ENVELOPE_MAGIC)
+                put(wrapIv.size.toByte())
+                put(wrapIv)
+                putShort(wrappedDek.size.toShort())
+                put(wrappedDek)
+                put(dataIv.size.toByte())
+                put(dataIv)
+                put(ciphertext)
+            }.array()
+        } finally {
+            dekBytes.fill(0)
         }
-
-        val wrapCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-        if (explicitKek != null) {
-            val wrapIv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-            wrapCipher.init(Cipher.ENCRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_LENGTH_BITS, wrapIv))
-        } else {
-            wrapCipher.init(Cipher.ENCRYPT_MODE, kek)
-        }
-        val wrapIv = wrapCipher.iv
-        val wrappedDek = wrapCipher.doFinal(dekBytes)
-        dekBytes.fill(0)
-
-        val total = 4 + 1 + wrapIv.size + 2 + wrappedDek.size + 1 + dataIv.size + ciphertext.size
-        ByteBuffer.allocate(total).apply {
-            put(ENVELOPE_MAGIC)
-            put(wrapIv.size.toByte())
-            put(wrapIv)
-            putShort(wrappedDek.size.toShort())
-            put(wrappedDek)
-            put(dataIv.size.toByte())
-            put(dataIv)
-            put(ciphertext)
-        }.array()
     }
 
     fun decryptEnvelope(envelopeBytes: ByteArray, explicitKek: SecretKey? = null): Result<ByteArray> = runCatching {
-        if (envelopeBytes.size < 16) throw AppError.DecryptionFailed("Envelope too short.")
+        val minimumSize = 4 + 1 + 12 + 2 + 48 + 1 + 12 + 16
+        require(envelopeBytes.size >= minimumSize) { "Envelope is truncated." }
         val buf = ByteBuffer.wrap(envelopeBytes)
         val magic = ByteArray(4).also { buf.get(it) }
-        if (!magic.contentEquals(ENVELOPE_MAGIC)) {
-            throw AppError.DecryptionFailed("Unrecognised envelope magic header.")
-        }
+        require(magic.contentEquals(ENVELOPE_MAGIC)) { "Unrecognised envelope magic header." }
+
         val wrapIvLen = buf.get().toInt() and 0xFF
+        require(wrapIvLen == 12 && buf.remaining() >= wrapIvLen + 2) { "Invalid wrapping IV length." }
         val wrapIv = ByteArray(wrapIvLen).also { buf.get(it) }
         val wrappedDekLen = buf.short.toInt() and 0xFFFF
+        require(wrappedDekLen == 48 && buf.remaining() >= wrappedDekLen + 1) { "Invalid wrapped DEK length." }
         val wrappedDek = ByteArray(wrappedDekLen).also { buf.get(it) }
         val dataIvLen = buf.get().toInt() and 0xFF
+        require(dataIvLen == 12 && buf.remaining() >= dataIvLen + 16) { "Invalid data IV or truncated ciphertext." }
         val dataIv = ByteArray(dataIvLen).also { buf.get(it) }
         val ciphertext = ByteArray(buf.remaining()).also { buf.get(it) }
 
@@ -183,11 +205,13 @@ object KeystoreCryptoManager {
             keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
                 ?: throw AppError.DecryptionFailed("Android Keystore master key unavailable.")
         }
+        require(kek.algorithm.equals("AES", ignoreCase = true)) { "AES wrapping key required." }
 
         val unwrapCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         unwrapCipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_LENGTH_BITS, wrapIv))
         val dekBytes = unwrapCipher.doFinal(wrappedDek)
         try {
+            require(dekBytes.size == 32) { "Invalid unwrapped DEK length." }
             val dekSpec = SecretKeySpec(dekBytes, "AES")
             val dataCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
             dataCipher.init(Cipher.DECRYPT_MODE, dekSpec, GCMParameterSpec(GCM_TAG_LENGTH_BITS, dataIv))
