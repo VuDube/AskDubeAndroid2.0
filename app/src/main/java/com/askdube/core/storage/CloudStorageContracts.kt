@@ -30,7 +30,8 @@ data class EncryptedCloudObject(
     val objectId: String,
     val opaqueName: String,
     val sizeBytes: Long,
-    val sha256: String,
+    /** Null when the provider listing does not supply a verified content digest. */
+    val sha256: String?,
     val modifiedAtEpochMillis: Long?,
     val encryptedEnvelope: Boolean = true
 )
