@@ -127,6 +127,21 @@ class ForensicsAndCryptoTest {
 
         val tampered = encrypted.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
         assertTrue(KeystoreCryptoManager.decryptEnvelope(tampered, kek).isFailure)
+
+        // Reject malformed framing before reading attacker-controlled lengths.
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(encrypted.copyOf(20), kek).isFailure)
+
+        val invalidWrapIvLength = encrypted.copyOf().also { it[4] = 11 }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidWrapIvLength, kek).isFailure)
+
+        val invalidWrappedDekLength = encrypted.copyOf().also {
+            it[17] = 0
+            it[18] = 47
+        }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidWrappedDekLength, kek).isFailure)
+
+        val invalidDataIvLength = encrypted.copyOf().also { it[67] = 11 }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidDataIvLength, kek).isFailure)
     }
 
     @Test
