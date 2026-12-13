@@ -85,6 +85,12 @@ jobs:
           test -s "$KEYSTORE_TMP"
           chmod 600 "$KEYSTORE_TMP"
           keytool -list -keystore "$KEYSTORE_TMP" -storetype PKCS12 -storepass "$RELEASE_KEYSTORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" >/dev/null
+          EXPECTED_CERT_SHA256="EE:89:72:CD:22:A1:8A:62:96:E5:74:1B:D1:F4:B3:09:23:C9:68:CA:E9:0C:AF:E4:FB:81:65:28:77:3A:BD:0A"
+          ACTUAL_CERT_SHA256="$(keytool -list -v -keystore "$KEYSTORE_TMP" -storetype PKCS12 -storepass "$RELEASE_KEYSTORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" | awk '/SHA256:/{print toupper($2); exit}')"
+          if [[ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::The configured release keystore certificate fingerprint does not match the approved AskDube signing identity."
+            exit 1
+          fi
           echo "keystore_path=$KEYSTORE_TMP" >> "$GITHUB_OUTPUT"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
@@ -136,6 +142,12 @@ jobs:
           test -x "$BUILD_TOOLS/zipalign"
           "$BUILD_TOOLS/zipalign" -c -v 4 "$APK"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee "${RUNNER_TEMP}/apk-signature.txt"
+          APK_CERT_SHA256="$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print toupper($2); exit}' "${RUNNER_TEMP}/apk-signature.txt")"
+          EXPECTED_CERT_SHA256="EE:89:72:CD:22:A1:8A:62:96:E5:74:1B:D1:F4:B3:09:23:C9:68:CA:E9:0C:AF:E4:FB:81:65:28:77:3A:BD:0A"
+          if [[ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::The APK was not signed by the approved persistent AskDube release certificate."
+            exit 1
+          fi
           BADGING="$("$BUILD_TOOLS/aapt" dump badging "$APK")"
           printf '%s\n' "$BADGING" | grep -F "package: name='$EXPECTED_APPLICATION_ID' versionCode='$EXPECTED_VERSION_CODE' versionName='$EXPECTED_VERSION_NAME'"
           grep -q "Verified using v2 scheme" "${RUNNER_TEMP}/apk-signature.txt"
