@@ -20,8 +20,12 @@ if [[ -f "${KEYSTORE_FILE}" ]]; then
   exit 1
 fi
 
-KEYSTORE_PASS="${RELEASE_KEYSTORE_PASSWORD:-$(openssl rand -base64 32 | tr -d '/+=' | head -c 32)}"
+KEYSTORE_PASS="${RELEASE_KEYSTORE_PASSWORD:-$(openssl rand -hex 32)}"
 KEY_PASS="${RELEASE_KEY_PASSWORD:-${KEYSTORE_PASS}}"
+if [[ "${KEY_PASS}" != "${KEYSTORE_PASS}" ]]; then
+  echo "ERROR: PKCS12 signing keys use the keystore password for the private-key entry; set RELEASE_KEY_PASSWORD equal to RELEASE_KEYSTORE_PASSWORD."
+  exit 1
+fi
 
 keytool -genkeypair \
   -v \

@@ -24,22 +24,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Set up Node.js 20 & verify gateway tests
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
-      - run: node --test backend/research-gateway/test/gateway.test.mjs
+          node-version: '22.18.0'
+      - run: node --experimental-strip-types --test backend/research-gateway/test/gateway.test.mjs
 
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Derive monotonic Version Code and Version Name
         id: version
@@ -52,33 +52,67 @@ jobs:
           else
             VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
           fi
+          if [[ ! "${VER_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version '${VER_NAME}'. Use a semantic version such as 1.2.3 or 1.2.3-rc.1."
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] && git ls-remote --exit-code --tags origin "refs/tags/v${VER_NAME}" >/dev/null 2>&1; then
+            echo "::error::Release tag v${VER_NAME} already exists. Choose a new version rather than silently replacing a published release."
+            exit 1
+          fi
           VER_CODE=$((1000 + GITHUB_RUN_NUMBER))
           echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VER_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Decode persistent Release Keystore from GitHub Secrets
+      - name: Require and decode persistent release signing key
         id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          if [[ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" && -n "${{ secrets.RELEASE_KEYSTORE_PASSWORD }}" && -n "${{ secrets.RELEASE_KEY_ALIAS }}" && -n "${{ secrets.RELEASE_KEY_PASSWORD }}" ]]; then
-            KEYSTORE_TMP="${RUNNER_TEMP}/askdube-release.p12"
-            echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > "${KEYSTORE_TMP}"
-            chmod 600 "${KEYSTORE_TMP}"
-            echo "keystore_path=${KEYSTORE_TMP}" >> "$GITHUB_OUTPUT"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "Release signing configured with persistent repository keystore secret."
-          else
-            echo "keystore_path=" >> "$GITHUB_OUTPUT"
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::RELEASE_KEYSTORE_* secrets are not configured. Building unsigned release artifacts. Run scripts/generate-release-keystore.sh or provision-signing-secrets.yml to enable signed releases."
+          set -euo pipefail
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Required signing secret $name is not configured. Refusing to build or publish an unsigned release."
+              exit 1
+            fi
+          done
+          KEYSTORE_TMP="${RUNNER_TEMP}/askdube-release.p12"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_TMP"
+          test -s "$KEYSTORE_TMP"
+          chmod 600 "$KEYSTORE_TMP"
+          keytool -list -keystore "$KEYSTORE_TMP" -storetype PKCS12 -storepass "$RELEASE_KEYSTORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" >/dev/null
+          EXPECTED_CERT_SHA256="EE:89:72:CD:22:A1:8A:62:96:E5:74:1B:D1:F4:B3:09:23:C9:68:CA:E9:0C:AF:E4:FB:81:65:28:77:3A:BD:0A"
+          ACTUAL_CERT_SHA256="$(keytool -list -v -keystore "$KEYSTORE_TMP" -storetype PKCS12 -storepass "$RELEASE_KEYSTORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" | awk '/SHA256:/{print toupper($2); exit}')"
+          if [[ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::The configured release keystore certificate fingerprint does not match the approved AskDube signing identity."
+            exit 1
           fi
+          echo "keystore_path=$KEYSTORE_TMP" >> "$GITHUB_OUTPUT"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Make gradlew executable & run unit tests
+      - name: Provision ephemeral release-runner debug keystore & run unit tests
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
           if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            base64 --decode debug.keystore.base64 > debug.keystore
           fi
+          if [[ ! -f debug.keystore ]]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          test -s debug.keystore
           ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Assemble Release APK & App Bundle (AAB)
@@ -91,15 +125,40 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
 
-      - name: Stage artifacts & generate SHA-256 checksums
+      - name: Verify signed APK identity and signature
+        env:
+          EXPECTED_APPLICATION_ID: com.aistudio.askdube.legalza
+          EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          AAB="app/build/outputs/bundle/release/app-release.aab"
+          test -s "$APK"
+          test -s "$AAB"
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          test -x "$BUILD_TOOLS/apksigner"
+          test -x "$BUILD_TOOLS/aapt"
+          test -x "$BUILD_TOOLS/zipalign"
+          "$BUILD_TOOLS/zipalign" -c -v 4 "$APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee "${RUNNER_TEMP}/apk-signature.txt"
+          APK_CERT_SHA256="$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print toupper($2); exit}' "${RUNNER_TEMP}/apk-signature.txt")"
+          EXPECTED_CERT_SHA256="EE:89:72:CD:22:A1:8A:62:96:E5:74:1B:D1:F4:B3:09:23:C9:68:CA:E9:0C:AF:E4:FB:81:65:28:77:3A:BD:0A"
+          if [[ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::The APK was not signed by the approved persistent AskDube release certificate."
+            exit 1
+          fi
+          BADGING="$("$BUILD_TOOLS/aapt" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -F "package: name='$EXPECTED_APPLICATION_ID' versionCode='$EXPECTED_VERSION_CODE' versionName='$EXPECTED_VERSION_NAME'"
+          grep -q "Verified using v2 scheme" "${RUNNER_TEMP}/apk-signature.txt"
+          jarsigner -verify -strict "$AAB"
+
+      - name: Stage signed artifacts & generate SHA-256 checksums
         id: artifacts
         run: |
+          set -euo pipefail
           mkdir -p dist
-          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
-            cp app/build/outputs/apk/release/app-release.apk "dist/AskDube-${{ steps.version.outputs.version_name }}-signed.apk"
-          else
-            cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/AskDube-${{ steps.version.outputs.version_name }}-unsigned.apk"
-          fi
+          cp app/build/outputs/apk/release/app-release.apk "dist/AskDube-${{ steps.version.outputs.version_name }}.apk"
           cp app/build/outputs/bundle/release/app-release.aab "dist/AskDube-${{ steps.version.outputs.version_name }}.aab"
           (cd dist && sha256sum * > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
@@ -116,7 +175,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: ${{ github.event_name == 'push' || github.event.inputs.publish_github_release == 'true' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: AskDube ${{ steps.version.outputs.version_name }}

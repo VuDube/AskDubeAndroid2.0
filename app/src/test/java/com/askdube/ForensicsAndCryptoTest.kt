@@ -137,8 +137,8 @@ class ForensicsAndCryptoTest {
                 endpoint = "https://s3.af-south-1.amazonaws.com",
                 region = "af-south-1",
                 bucket = "askdube-vault",
-                accessKeyId = "AKIAIOSFODNN7EXAMPLE",
-                secretAccessKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+                accessKeyId = "ASKDUBETESTACCESSKEY",
+                secretAccessKey = "AskDubeSyntheticTestSecretKeyOnly00000000000000000000000000000000"
             )
         )
         val opaqueKey = provider.buildOpaqueObjectKey("Sensitive Client Name Pty Ltd")
@@ -152,7 +152,7 @@ class ForensicsAndCryptoTest {
             dateOverride = Date(1_700_000_000_000L)
         )
         val auth = headers["Authorization"].orEmpty()
-        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/"))
+        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=ASKDUBETESTACCESSKEY/"))
         assertTrue(auth.contains("/af-south-1/s3/aws4_request"))
         assertTrue(headers.containsKey("x-amz-date"))
         assertTrue(headers.containsKey("x-amz-content-sha256"))
