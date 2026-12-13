@@ -79,7 +79,7 @@ class AndroidSafCloudObjectStore(
                             objectId = cursor.getString(idCol),
                             opaqueName = name,
                             sizeBytes = size,
-                            sha256 = "",
+                            sha256 = null,
                             modifiedAtEpochMillis = modified
                         )
                     }
