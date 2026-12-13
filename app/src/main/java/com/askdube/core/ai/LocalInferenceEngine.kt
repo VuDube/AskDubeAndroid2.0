@@ -75,10 +75,14 @@ sealed interface InferenceStreamEvent {
 }
 
 /**
- * Verifies whether Cactus Compute native JNI library (`libcactus.so`) is bundled in the APK
- * and ready for ARM64 execution. Never pretends native inference is active when absent.
+ * Detects the optional Cactus JNI library. Loading a shared library alone does not
+ * initialise a model or provide an inference API. Until a reviewed SDK adapter is
+ * integrated and exercised, inference must remain explicitly unavailable.
  */
 object CactusNativeBridge {
+    // Deliberately false: this repository does not yet contain a verified Cactus inference adapter.
+    const val isInferenceAdapterIntegrated: Boolean = false
+
     fun isNativeLibraryBundled(): Boolean {
         return runCatching {
             System.loadLibrary("cactus")
@@ -119,7 +123,7 @@ class LocalInferenceManager(
 
         val state = when {
             !telemetry.isArm64Supported -> ModelLifecycleState.CONFIGURATION_UNAVAILABLE
-            exists && modelInitialisedInMemory && nativeBundled -> ModelLifecycleState.READY
+            exists && modelInitialisedInMemory && nativeBundled && CactusNativeBridge.isInferenceAdapterIntegrated -> ModelLifecycleState.READY
             exists -> ModelLifecycleState.INSTALLED
             partFile.exists() && partFile.length() > 0L -> ModelLifecycleState.DOWNLOAD_PAUSED
             else -> ModelLifecycleState.NOT_INSTALLED
@@ -134,12 +138,14 @@ class LocalInferenceManager(
                 "Device ABI (${telemetry.supportedAbis.joinToString()}) is not ARM64; Cactus ARM64 inference unavailable."
             ModelLifecycleState.READY ->
                 "Model loaded in RAM (${DateTimeUtils.formatBytes(modelFile.length())}) • Cactus JNI active."
-            ModelLifecycleState.INSTALLED ->
-                if (nativeBundled) {
-                    "Model bundle verified locally (${DateTimeUtils.formatBytes(modelFile.length())}). Tap Initialise to load."
-                } else {
+            ModelLifecycleState.INSTALLED -> when {
+                !nativeBundled ->
                     "Model artifact present (${DateTimeUtils.formatBytes(modelFile.length())}), awaiting Cactus Compute native AAR/JNI library integration."
-                }
+                !CactusNativeBridge.isInferenceAdapterIntegrated ->
+                    "Cactus JNI library detected, but the model-loading and inference adapter is not integrated. Neural inference remains disabled."
+                else ->
+                    "Model artifact present (${DateTimeUtils.formatBytes(modelFile.length())}). Runtime integration is available."
+            }
             ModelLifecycleState.DOWNLOAD_PAUSED ->
                 "Download paused at ${DateTimeUtils.formatBytes(partFile.length())}. Tap Resume to continue."
             else ->
@@ -278,6 +284,9 @@ class LocalInferenceManager(
             if (!CactusNativeBridge.isNativeLibraryBundled()) {
                 error("Cactus Compute native ARM64 library (`libcactus.so`) is not bundled in this APK.")
             }
+            check(CactusNativeBridge.isInferenceAdapterIntegrated) {
+                "The Cactus model-loading and inference adapter is not integrated in this build; neural inference cannot be enabled."
+            }
             modelInitialisedInMemory = true
             refreshStatus()
             Unit
@@ -337,7 +346,7 @@ class LocalInferenceManager(
             chunks = chunks,
             citations = citations,
             injectionWarnings = injectionCheck.injectionSignalsDetected,
-            modelReady = currentStatus.lifecycleState == ModelLifecycleState.READY,
+            modelReady = currentStatus.lifecycleState == ModelLifecycleState.READY && CactusNativeBridge.isInferenceAdapterIntegrated,
             onlineResearchEnabled = onlineResearchEnabled,
             networkAvailable = networkAvailable
         )
