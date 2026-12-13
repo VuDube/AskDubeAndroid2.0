@@ -342,7 +342,7 @@ fun CloudConnectionsScreen(
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Text(
-                        text = "Cloud backup and sync are currently locked. The existing document-ingestion path still stores plaintext originals and extracted text locally, and portable vault-key recovery is not implemented. Do not upload confidential legal material through this screen yet. Provider-specific sign-in, encrypted streaming, recovery and restore tests must pass before sync can be enabled.",
+                        text = "Cloud backup and sync are disabled in this build. The existing document-ingestion path still stores plaintext originals and extracted text locally, and portable vault-key recovery is not implemented. Provider connection, configuration, sync and conflict actions are intentionally unavailable. Do not upload confidential legal material. These controls will remain locked until encryption, recovery and provider acceptance tests pass.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(12.dp)
                     )
@@ -360,9 +360,9 @@ fun CloudConnectionsScreen(
                             Text("Conflict: ${conflict.fileName}", fontWeight = FontWeight.SemiBold)
                             Text("Local v${conflict.localVersion} (${conflict.localSha256.take(10)}) vs Remote (${conflict.remoteHashOrEtag.take(10)})", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { onResolveConflict(conflict, "KEEP_BOTH") }) { Text("Keep Both") }
-                                TextButton(onClick = { onResolveConflict(conflict, "KEEP_LOCAL") }) { Text("Keep Local") }
-                                TextButton(onClick = { onResolveConflict(conflict, "KEEP_REMOTE") }) { Text("Keep Remote") }
+                                TextButton(enabled = false, onClick = { onResolveConflict(conflict, "KEEP_BOTH") }) { Text("Keep Both") }
+                                TextButton(enabled = false, onClick = { onResolveConflict(conflict, "KEEP_LOCAL") }) { Text("Keep Local") }
+                                TextButton(enabled = false, onClick = { onResolveConflict(conflict, "KEEP_REMOTE") }) { Text("Keep Remote") }
                             }
                         }
                     }
@@ -400,19 +400,19 @@ fun CloudConnectionsScreen(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Wi-Fi only sync", style = MaterialTheme.typography.bodySmall)
-                                Switch(checked = provider.wifiOnlySync, onCheckedChange = { onToggleWifiOnly(provider) })
+                                Switch(checked = provider.wifiOnlySync, onCheckedChange = { onToggleWifiOnly(provider) }, enabled = false)
                             }
                             Row {
                                 if (isConfigured) {
-                                    TextButton(onClick = { onDisconnect(provider) }) { Text("Disconnect") }
+                                    TextButton(enabled = false, onClick = { onDisconnect(provider) }) { Text("Disconnect") }
                                 }
                                 if (isS3) {
                                     if (isConfigured) {
-                                        TextButton(onClick = { onVerifyS3(provider) }) { Text("Verify") }
+                                        TextButton(enabled = false, onClick = { onVerifyS3(provider) }) { Text("Verify") }
                                     }
-                                    TextButton(onClick = { s3EditingProvider = provider }) { Text("Configure") }
+                                    TextButton(enabled = false, onClick = { s3EditingProvider = provider }) { Text("Configure") }
                                 } else {
-                                    TextButton(onClick = { oauthEditingProvider = provider }) { Text("Client ID") }
+                                    TextButton(enabled = false, onClick = { oauthEditingProvider = provider }) { Text("Client ID") }
                                 }
                             }
                         }
