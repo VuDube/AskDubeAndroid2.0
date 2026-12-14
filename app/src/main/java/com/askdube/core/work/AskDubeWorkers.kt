@@ -29,6 +29,7 @@ class DocumentIngestionWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? AskDubeApplication ?: return Result.failure()
+        if (!app.awaitInitialization()) return Result.failure()
         val uriString = inputData.getString(KEY_URI) ?: return Result.failure()
         val matterId = inputData.getString(KEY_MATTER_ID)
         val conf = runCatching {
@@ -138,6 +139,7 @@ class CloudSyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? AskDubeApplication ?: return Result.failure()
+        if (!app.awaitInitialization()) return Result.failure()
         val jobId = inputData.getString(KEY_JOB_ID) ?: return Result.failure()
         val docId = inputData.getString(KEY_DOCUMENT_ID) ?: return Result.failure()
         val providerId = inputData.getString(KEY_PROVIDER_ID) ?: return Result.failure()
