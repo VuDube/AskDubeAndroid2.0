@@ -25,7 +25,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(application = RobolectricTestApplication::class, sdk = [35])
 class DocumentParsersAndExportTest {
 
     private lateinit var context: Context
