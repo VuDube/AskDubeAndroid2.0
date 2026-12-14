@@ -89,6 +89,10 @@ class MainActivity : FragmentActivity() {
             val windowSizeClass = calculateWindowSizeClass(this)
             val isExpandedWidth = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded
 
+            LaunchedEffect(prefs.onboardingCompleted) {
+                if (prefs.onboardingCompleted) viewModel.checkForAppUpdate()
+            }
+
             var lockError by remember { mutableStateOf<String?>(null) }
 
             val lifecycleOwner = LocalLifecycleOwner.current
