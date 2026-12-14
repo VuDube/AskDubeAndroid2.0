@@ -50,6 +50,7 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           ASKDUBE_UPDATE_MANIFEST_URL: ${{ vars.ASKDUBE_UPDATE_MANIFEST_URL }}
+          ASKDUBE_RELEASE_CERT_SHA256: ${{ vars.ASKDUBE_RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
 
@@ -80,6 +81,12 @@ jobs:
             exit 1
           fi
 
+          EXPECTED_CERT_SHA256="$(printf '%s' "${ASKDUBE_RELEASE_CERT_SHA256}" | tr -d ': ' | tr '[:lower:]' '[:upper:]')"
+          if [[ ! "${EXPECTED_CERT_SHA256}" =~ ^[A-F0-9]{64}$ ]]; then
+            echo "::error::Set ASKDUBE_RELEASE_CERT_SHA256 to the SHA-256 fingerprint printed by the release-keystore generator."
+            exit 1
+          fi
+
           for secret_name in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
             if [[ -z "${!secret_name:-}" ]]; then
               echo "::error::Missing required repository Actions secret: ${secret_name}. Refusing to publish an unsigned APK."
@@ -96,9 +103,15 @@ jobs:
           KEYSTORE_FILE="${RUNNER_TEMP}/askdube-release.p12"
           printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
           chmod 600 "${KEYSTORE_FILE}"
-          keytool -list -storetype PKCS12 -keystore "${KEYSTORE_FILE}" \
-            -storepass "${RELEASE_KEYSTORE_PASSWORD}" -alias "${RELEASE_KEY_ALIAS}" >/dev/null
+          KEYSTORE_CERT_SHA256="$(keytool -list -v -storetype PKCS12 -keystore "${KEYSTORE_FILE}" \
+            -storepass "${RELEASE_KEYSTORE_PASSWORD}" -alias "${RELEASE_KEY_ALIAS}" \
+            | awk -F': ' '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          if [[ "${KEYSTORE_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]]; then
+            echo "::error::The configured release keystore certificate does not match the pinned application signing identity."
+            exit 1
+          fi
 
+          echo "expected_cert_sha256=${EXPECTED_CERT_SHA256}" >> "${GITHUB_OUTPUT}"
           echo "version_name=${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
           echo "version_code=${VERSION_CODE}" >> "${GITHUB_OUTPUT}"
           echo "tag_name=v${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
@@ -128,6 +141,7 @@ jobs:
         env:
           VERSION_NAME: ${{ steps.release.outputs.version_name }}
           VERSION_CODE: ${{ steps.release.outputs.version_code }}
+          EXPECTED_CERT_SHA256: ${{ steps.release.outputs.expected_cert_sha256 }}
         run: |
           set -euo pipefail
           APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
@@ -136,7 +150,11 @@ jobs:
           APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -x "${APKSIGNER}"
           "${APKSIGNER}" verify --verbose --print-certs "${APK_SOURCE}" | tee "${RUNNER_TEMP}/apksigner-verification.txt"
-          grep -q "Signer #1 certificate SHA-256 digest" "${RUNNER_TEMP}/apksigner-verification.txt"
+          ACTUAL_CERT_SHA256="$(awk -F': ' '/Signer #1 certificate SHA-256 digest/{print $2; exit}' "${RUNNER_TEMP}/apksigner-verification.txt" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          if [[ "${ACTUAL_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]]; then
+            echo "::error::The APK signer fingerprint differs from the pinned AskDube signing identity."
+            exit 1
+          fi
 
           mkdir -p dist
           APK_NAME="AskDube-${VERSION_NAME}.apk"
