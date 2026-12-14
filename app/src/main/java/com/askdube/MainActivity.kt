@@ -7,12 +7,15 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
@@ -81,6 +84,8 @@ class MainActivity : FragmentActivity() {
             val keystoreStatus by viewModel.keystoreStatus.collectAsStateWithLifecycle()
             val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
             val inferenceStatus by viewModel.inferenceStatus.collectAsStateWithLifecycle()
+            val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+            val isUpdateInstalling by viewModel.isUpdateInstalling.collectAsStateWithLifecycle()
             val windowSizeClass = calculateWindowSizeClass(this)
             val isExpandedWidth = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded
 
@@ -141,6 +146,42 @@ class MainActivity : FragmentActivity() {
                             isExpandedWidth = isExpandedWidth
                         )
                     }
+                }
+
+                val update = availableUpdate
+                if (update != null && prefs.onboardingCompleted && !isLocked) {
+                    AlertDialog(
+                        onDismissRequest = viewModel::dismissAppUpdate,
+                        title = { Text("AskDube ${update.versionName} is available") },
+                        text = {
+                            Text(
+                                buildString {
+                                    append("A new version of AskDube is ready to install.")
+                                    if (update.releaseNotes.isNotBlank()) {
+                                        append("\\n\\nWhat's new:\\n")
+                                        append(update.releaseNotes)
+                                    }
+                                }
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = viewModel::installAppUpdate,
+                                enabled = !isUpdateInstalling
+                            ) {
+                                if (isUpdateInstalling) {
+                                    CircularProgressIndicator()
+                                } else {
+                                    Text("Update now")
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = viewModel::dismissAppUpdate) {
+                                Text("Update later")
+                            }
+                        }
+                    )
                 }
             }
         }
