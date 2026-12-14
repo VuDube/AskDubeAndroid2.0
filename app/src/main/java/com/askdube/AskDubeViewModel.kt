@@ -762,7 +762,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     fun queueCloudUpload(doc: DocumentEntity, provider: CloudProviderEntity) {
         viewModelScope.launch {
             emitMessage(
-                "Cloud backup is disabled. Confidential document originals and extracted Room text are not yet protected by the complete local vault encryption and portable recovery system."
+                "Cloud backup for '${doc.fileName}' to ${provider.displayName} is disabled until local vault encryption and portable recovery are complete and verified."
             )
         }
     }
