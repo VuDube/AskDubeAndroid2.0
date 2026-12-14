@@ -1,0 +1,68 @@
+name: Deploy AskDube Research and Update Gateway
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "backend/research-gateway/**"
+      - ".github/workflows/deploy-research-gateway.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: askdube-research-gateway-deploy
+  cancel-in-progress: false
+
+jobs:
+  test-and-deploy:
+    name: Test and deploy Cloudflare Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.18"
+
+      - name: Install gateway toolchain
+        working-directory: backend/research-gateway
+        run: npm install --no-audit --no-fund
+
+      - name: Run gateway and update-distribution tests
+        working-directory: backend/research-gateway
+        run: node --experimental-strip-types --test test/gateway.test.mjs
+
+      - name: Validate deployment credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ASKDUBE_RELEASES_TOKEN: ${{ secrets.ASKDUBE_RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          for secret_name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID ASKDUBE_RELEASES_TOKEN; do
+            if [[ -z "${!secret_name:-}" ]]; then
+              echo "::error::Missing repository Actions secret: ${secret_name}."
+              exit 1
+            fi
+          done
+
+      - name: Publish private GitHub Release read credential to Worker secret store
+        working-directory: backend/research-gateway
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ASKDUBE_RELEASES_TOKEN: ${{ secrets.ASKDUBE_RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${ASKDUBE_RELEASES_TOKEN}" | npx wrangler secret put ASKDUBE_RELEASES_TOKEN
+
+      - name: Deploy Cloudflare Worker
+        working-directory: backend/research-gateway
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy
