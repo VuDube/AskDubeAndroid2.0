@@ -19,3 +19,22 @@ Upstream references:
 ## Important security boundary
 
 SQLCipher protects the Room database, including structured matter data, extracted text, FTS tables, audit records and database metadata. It does **not** encrypt the separate original document files in the app's `filesDir/vault`. Those originals and any other file-based derivatives remain a separate blocking encryption workstream. Cloud backup and sync remain disabled until file encryption and portable key recovery are implemented and verified.
+
+## LibTomCrypt 1.18.2
+
+The SQLCipher Android Community Edition 4.21.0 release uses LibTomCrypt 1.18.2 as its Android Community cryptographic provider. The LibTomCrypt license is the Unlicense/public-domain dedication. The full upstream license is included in the Android app at Help, Diagnostics & About → Open-source notices and in app resource `app/src/main/res/raw/libtomcrypt_unlicense.txt`.
+
+Upstream:
+- https://github.com/libtom/libtomcrypt
+- https://github.com/libtom/libtomcrypt/blob/develop/LICENSE
+
+## SQLite
+
+The SQLite database engine source code is public domain. A notice is included in the Android app at Help, Diagnostics & About → Open-source notices and in app resource `app/src/main/res/raw/sqlite_public_domain_notice.txt`.
+
+Upstream:
+- https://sqlite.org/copyright.html
+
+## SQLCipher version selection
+
+SQLCipher 4.21.0 is the latest stable SQLCipher 4 release. SQLCipher 5.0.0-rc is explicitly a release candidate and its upstream release announcement says it should be used for testing, not production. AskDube therefore pins 4.21.0 while the Room 2 integration and migration are validated; SQLCipher 5 requires a separately reviewed compatibility and migration project.
