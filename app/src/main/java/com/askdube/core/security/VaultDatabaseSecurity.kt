@@ -338,11 +338,15 @@ class VaultDatabaseSecurity private constructor(
          * Test-only entry point for validating SQLCipher's real plaintext export using a fixed
          * disposable passphrase. Production never accepts a caller-supplied passphrase.
          */
-        internal fun migratePlaintextDatabaseForTest(context: Context, passphrase: String) {
+        internal fun migratePlaintextDatabaseForTest(
+            context: Context,
+            passphrase: String,
+            databaseName: String = DATABASE_NAME
+        ) {
             System.loadLibrary("sqlcipher")
-            val databaseFile = context.getDatabasePath(DATABASE_NAME)
-            val backup = File(databaseFile.parentFile, "$DATABASE_NAME.plaintext-migration-backup")
-            val temporary = File(databaseFile.parentFile, "$DATABASE_NAME.encrypted-migration.tmp")
+            val databaseFile = context.getDatabasePath(databaseName)
+            val backup = File(databaseFile.parentFile, "$databaseName.plaintext-migration-backup")
+            val temporary = File(databaseFile.parentFile, "$databaseName.encrypted-migration.tmp")
             ensureEncryptedDatabase(databaseFile, backup, temporary, passphrase)
         }
 
