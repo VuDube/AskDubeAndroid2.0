@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.askdube.core.security.VaultDatabaseSecurity
 
 @Database(
     entities = [
@@ -222,14 +223,31 @@ abstract class AskDubeDatabase : RoomDatabase() {
 
         fun getInstance(context: Context): AskDubeDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    AskDubeDatabase::class.java,
-                    "askdube_workspace.db"
-                )
-                    .addMigrations(MIGRATION_1_2)
-                    .build()
-                    .also { INSTANCE = it }
+                INSTANCE ?: run {
+                    val security = VaultDatabaseSecurity.prepare(context.applicationContext)
+                    val database = Room.databaseBuilder(
+                        context.applicationContext,
+                        AskDubeDatabase::class.java,
+                        VaultDatabaseSecurity.DATABASE_NAME
+                    )
+                        .openHelperFactory(security.openHelperFactory)
+                        .addMigrations(MIGRATION_1_2)
+                        .build()
+
+                    try {
+                        // Force the encrypted connection and Room schema validation before exposing
+                        // DAOs or deleting the preserved plaintext migration backup.
+                        database.openHelper.writableDatabase
+                        security.commitAfterRoomOpen()
+                        INSTANCE = database
+                        database
+                    } catch (failure: Throwable) {
+                        database.close()
+                        runCatching { security.rollbackAfterRoomOpenFailure() }
+                            .onFailure(failure::addSuppressed)
+                        throw failure
+                    }
+                }
             }
         }
     }
