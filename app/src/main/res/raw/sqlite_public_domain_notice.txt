@@ -1,0 +1,16 @@
+SQLite Is Public Domain
+
+The SQLite source code, including the files that implement the SQLite
+database engine, is in the public domain. The authors have submitted
+written affidavits releasing their work to the public for any use.
+The SQLite project identifies the primary source files, test code,
+extensions and generated SQLite engine build products as public domain.
+
+The author disclaims copyright to this source code. In place of a legal
+notice, here is a blessing:
+
+- May you do good and not evil.
+- May you find forgiveness for yourself and forgive others.
+- May you share freely, never taking more than you give.
+
+Official information: https://sqlite.org/copyright.html
