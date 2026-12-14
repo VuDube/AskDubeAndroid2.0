@@ -21,7 +21,6 @@ import java.security.SecureRandom
  */
 class VaultDatabaseSecurity private constructor(
     val openHelperFactory: SupportSQLiteOpenHelper.Factory,
-    private val databaseFile: File,
     private val plaintextBackup: File,
     private val encryptedTemporaryFile: File
 ) {
@@ -61,7 +60,6 @@ class VaultDatabaseSecurity private constructor(
             ensureEncryptedDatabase(databaseFile, plaintextBackup, encryptedTemporaryFile, passphrase)
             return VaultDatabaseSecurity(
                 openHelperFactory = SupportOpenHelperFactory(passphrase.toByteArray(Charsets.UTF_8)),
-                databaseFile = databaseFile,
                 plaintextBackup = plaintextBackup,
                 encryptedTemporaryFile = encryptedTemporaryFile
             )
