@@ -895,7 +895,7 @@ fun HelpAndDiagnosticsScreen(
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Open-source notices", style = MaterialTheme.typography.titleMedium)
                         Text("SQLCipher for Android Community Edition 4.21.0")
-                        Text("Copyright (c) 2008-2026, ZETETIC, LLC")
+                        Text("Copyright (c) 2008-2023, ZETETIC LLC")
                         TextButton(onClick = { showSqlCipherLicense = !showSqlCipherLicense }) {
                             Text(if (showSqlCipherLicense) "Hide full licence" else "View full licence")
                         }
