@@ -4,7 +4,10 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.askdube.core.common.AppError
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -216,6 +219,154 @@ object KeystoreCryptoManager {
             val dataCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
             dataCipher.init(Cipher.DECRYPT_MODE, dekSpec, GCMParameterSpec(GCM_TAG_LENGTH_BITS, dataIv))
             dataCipher.doFinal(ciphertext)
+        } finally {
+            dekBytes.fill(0)
+        }
+    }
+
+    /**
+     * Streams a plaintext input into an AKD1 AES-256-GCM envelope without loading the
+     * complete document into memory. The caller owns both streams and must delete any
+     * partial output if this Result fails.
+     */
+    fun encryptEnvelopeStream(
+        input: InputStream,
+        output: OutputStream,
+        explicitKek: SecretKey? = null
+    ): Result<Long> = runCatching {
+        val dekBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        try {
+            val kek = explicitKek ?: run {
+                val status = ensureMasterKey()
+                check(status.keystoreAvailable && status.masterKeyExists) {
+                    status.errorSummary ?: "Android Keystore master key unavailable."
+                }
+                val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
+                    ?: throw AppError.EncryptionFailed("Android Keystore master key unavailable.")
+            }
+            require(kek.algorithm.equals("AES", ignoreCase = true)) { "AES wrapping key required." }
+
+            val wrapCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            if (explicitKek != null) {
+                val wrapIv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+                wrapCipher.init(Cipher.ENCRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_LENGTH_BITS, wrapIv))
+            } else {
+                wrapCipher.init(Cipher.ENCRYPT_MODE, kek)
+            }
+            val wrapIv = wrapCipher.iv
+            check(wrapIv.size == 12) { "Unexpected AES-GCM wrapping IV length." }
+            val wrappedDek = wrapCipher.doFinal(dekBytes)
+            check(wrappedDek.size == 48) { "Unexpected wrapped DEK length." }
+
+            val dataIv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            val dataCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            dataCipher.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(dekBytes, "AES"),
+                GCMParameterSpec(GCM_TAG_LENGTH_BITS, dataIv)
+            )
+
+            val header = DataOutputStream(output)
+            header.write(ENVELOPE_MAGIC)
+            header.writeByte(wrapIv.size)
+            header.write(wrapIv)
+            header.writeShort(wrappedDek.size)
+            header.write(wrappedDek)
+            header.writeByte(dataIv.size)
+            header.write(dataIv)
+            header.flush()
+
+            val buffer = ByteArray(64 * 1024)
+            var totalPlaintextBytes = 0L
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                val encrypted = dataCipher.update(buffer, 0, count)
+                if (encrypted != null && encrypted.isNotEmpty()) output.write(encrypted)
+                totalPlaintextBytes += count
+                buffer.fill(0, 0, count)
+            }
+            val finalCiphertextAndTag = dataCipher.doFinal()
+            if (finalCiphertextAndTag.isNotEmpty()) output.write(finalCiphertextAndTag)
+            output.flush()
+            totalPlaintextBytes
+        } finally {
+            dekBytes.fill(0)
+        }
+    }
+
+    /**
+     * Streams an AKD1 envelope into an output stream. AES-GCM may emit plaintext before
+     * the final authentication tag is checked. Callers MUST write to a private temporary
+     * file and publish/rename it only after this method returns success; delete it on failure.
+     */
+    fun decryptEnvelopeStream(
+        input: InputStream,
+        output: OutputStream,
+        explicitKek: SecretKey? = null
+    ): Result<Long> = runCatching {
+        val envelope = DataInputStream(input)
+        val magic = ByteArray(4)
+        envelope.readFully(magic)
+        require(magic.contentEquals(ENVELOPE_MAGIC)) { "Unrecognised envelope magic header." }
+
+        val wrapIvLength = envelope.readUnsignedByte()
+        require(wrapIvLength == 12) { "Invalid wrapping IV length." }
+        val wrapIv = ByteArray(wrapIvLength)
+        envelope.readFully(wrapIv)
+
+        val wrappedDekLength = envelope.readUnsignedShort()
+        require(wrappedDekLength == 48) { "Invalid wrapped DEK length." }
+        val wrappedDek = ByteArray(wrappedDekLength)
+        envelope.readFully(wrappedDek)
+
+        val dataIvLength = envelope.readUnsignedByte()
+        require(dataIvLength == 12) { "Invalid data IV length." }
+        val dataIv = ByteArray(dataIvLength)
+        envelope.readFully(dataIv)
+
+        val kek = explicitKek ?: run {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
+                ?: throw AppError.DecryptionFailed("Android Keystore master key unavailable.")
+        }
+        require(kek.algorithm.equals("AES", ignoreCase = true)) { "AES wrapping key required." }
+
+        val unwrapCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        unwrapCipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_LENGTH_BITS, wrapIv))
+        val dekBytes = unwrapCipher.doFinal(wrappedDek)
+        try {
+            require(dekBytes.size == 32) { "Invalid unwrapped DEK length." }
+            val dataCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            dataCipher.init(
+                Cipher.DECRYPT_MODE,
+                SecretKeySpec(dekBytes, "AES"),
+                GCMParameterSpec(GCM_TAG_LENGTH_BITS, dataIv)
+            )
+
+            val buffer = ByteArray(64 * 1024)
+            var totalPlaintextBytes = 0L
+            while (true) {
+                val count = envelope.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                val plaintext = dataCipher.update(buffer, 0, count)
+                if (plaintext != null && plaintext.isNotEmpty()) {
+                    output.write(plaintext)
+                    totalPlaintextBytes += plaintext.size
+                    plaintext.fill(0)
+                }
+            }
+            val finalPlaintext = dataCipher.doFinal()
+            if (finalPlaintext.isNotEmpty()) {
+                output.write(finalPlaintext)
+                totalPlaintextBytes += finalPlaintext.size
+                finalPlaintext.fill(0)
+            }
+            output.flush()
+            totalPlaintextBytes
         } finally {
             dekBytes.fill(0)
         }
