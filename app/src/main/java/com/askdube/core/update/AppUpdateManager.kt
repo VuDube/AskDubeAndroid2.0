@@ -2,6 +2,7 @@ package com.askdube.core.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -143,6 +144,54 @@ class AppUpdateManager(
         }
     }
 
+    private fun verifyApkPackageIdentity(apkFile: File, update: AppUpdateManifest) {
+        val expectedCertificate = BuildConfig.RELEASE_CERT_SHA256
+            .replace(":", "")
+            .uppercase()
+        require(Regex("^[A-F0-9]{64}$").matches(expectedCertificate)) {
+            "The trusted AskDube release signing certificate is not configured in this build."
+        }
+
+        val flags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val packageInfo = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            ?: error("Downloaded APK package metadata could not be read.")
+        require(packageInfo.packageName == BuildConfig.APPLICATION_ID) {
+            "Downloaded APK package ID does not match AskDube."
+        }
+        val apkVersionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            packageInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.versionCode.toLong()
+        }
+        require(apkVersionCode == update.versionCode.toLong()) {
+            "Downloaded APK versionCode does not match the update manifest."
+        }
+        require(packageInfo.versionName == update.versionName) {
+            "Downloaded APK versionName does not match the update manifest."
+        }
+
+        val signers = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            packageInfo.signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.signatures
+        }
+        val signer = signers?.singleOrNull()
+            ?: error("Downloaded APK does not have exactly one expected release signer.")
+        val actualCertificate = MessageDigest.getInstance("SHA-256")
+            .digest(signer.toByteArray())
+            .joinToString("") { "%02X".format(it) }
+        require(actualCertificate == expectedCertificate) {
+            "Downloaded APK signing certificate does not match the pinned AskDube release identity."
+        }
+    }
+
     suspend fun downloadAndLaunchInstaller(
         update: AppUpdateManifest
     ): Result<AppUpdateInstallOutcome> = withContext(Dispatchers.IO) {
@@ -214,6 +263,7 @@ class AppUpdateManager(
                 require(downloaded == update.apkSizeBytes) { "Downloaded APK size does not match the release manifest." }
                 val actualDigest = digest.digest().joinToString("") { "%02x".format(it) }
                 require(actualDigest == update.sha256) { "APK SHA-256 verification failed. Installation was blocked." }
+                verifyApkPackageIdentity(apkFile, update)
             } catch (error: Throwable) {
                 apkFile.delete()
                 throw error
