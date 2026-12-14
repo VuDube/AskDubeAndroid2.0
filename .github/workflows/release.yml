@@ -108,6 +108,7 @@ jobs:
         id: package
         env:
           VERSION_NAME: ${{ steps.release.outputs.version_name }}
+          VERSION_CODE: ${{ steps.release.outputs.version_code }}
         run: |
           set -euo pipefail
           APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
@@ -140,6 +141,9 @@ jobs:
               echo "- AskDube release build and version metadata update."
             fi
             echo
+            echo
+            echo "Android versionCode: ${VERSION_CODE}"
+            echo
             echo "## Download and install"
             echo
             echo "- Download **${APK_NAME}** below. It is the installable Android APK; no ZIP extraction is required."
@@ -170,4 +174,7 @@ jobs:
 
       - name: Remove temporary signing material
         if: always()
-        run: rm -f "${{ steps.release.outputs.keystore_path }}"
+        run: |
+          if [[ -n "${{ steps.release.outputs.keystore_path }}" ]]; then
+            rm -f "${{ steps.release.outputs.keystore_path }}"
+          fi
