@@ -45,5 +45,8 @@ jobs:
           arch: x86_64
           profile: pixel_2
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          cores: 4
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-metrics -camera-back none
           script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
