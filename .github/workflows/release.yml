@@ -59,7 +59,18 @@ jobs:
             VERSION_NAME="${INPUT_VERSION_NAME}"
           fi
 
-          if [[ ! "${VERSION_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${GITHUB_REF_NAME}" != "main" && "${GITHUB_REF_NAME}" != "master" ]]; then
+            echo "::error::Manual production releases may only be dispatched from main or master."
+            exit 1
+          fi
+
+          git fetch origin main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" FETCH_HEAD; then
+            echo "::error::Release commit is not contained in the reviewed main branch."
+            exit 1
+          fi
+
+          if [[ ! "${VERSION_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Version must be semantic (for example 1.2.0 or 1.2.0-rc.1)."
             exit 1
           fi
