@@ -12,6 +12,9 @@ export interface Env {
   RATE_LIMIT_MAX_PER_MIN?: string;
   MAX_QUERY_CHARS?: string;
   MAX_FETCH_BYTES?: string;
+  ASKDUBE_RELEASES_TOKEN?: string;
+  ASKDUBE_RELEASES_OWNER?: string;
+  ASKDUBE_RELEASES_REPOSITORY?: string;
 }
 
 const DEFAULT_ALLOWED_HOSTS =
@@ -54,6 +57,200 @@ function jsonResponse(status: number, body: Record<string, unknown>): Response {
   });
 }
 
+interface AskDubeReleaseAsset {
+  id: number;
+  name: string;
+  size: number;
+  digest?: string | null;
+}
+
+interface AskDubeRelease {
+  tag_name: string;
+  name?: string | null;
+  body?: string | null;
+  draft: boolean;
+  prerelease: boolean;
+  assets: AskDubeReleaseAsset[];
+}
+
+interface AskDubeReleaseManifest {
+  versionName: string;
+  versionCode: number;
+  releaseNotes: string;
+  apkSizeBytes: number;
+  sha256: string;
+  downloadUrl: string;
+  releasePageUrl: string;
+}
+
+function releaseConfiguration(env: Env): { token: string; owner: string; repository: string } | null {
+  const token = env.ASKDUBE_RELEASES_TOKEN?.trim();
+  const owner = env.ASKDUBE_RELEASES_OWNER?.trim();
+  const repository = env.ASKDUBE_RELEASES_REPOSITORY?.trim();
+  if (!token || !owner || !repository) return null;
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(repository)) return null;
+  return { token, owner, repository };
+}
+
+async function getLatestAskDubeRelease(
+  env: Env,
+  requestUrl: URL,
+  fetchFn: typeof fetch
+): Promise<{ release: AskDubeRelease; manifest: AskDubeReleaseManifest; asset: AskDubeReleaseAsset } | Response> {
+  const config = releaseConfiguration(env);
+  if (!config) {
+    return jsonResponse(503, { ok: false, error: "AskDube update distribution is not configured." });
+  }
+
+  const apiUrl = `https://api.github.com/repos/${config.owner}/${config.repository}/releases/latest`;
+  let upstream: Response;
+  try {
+    upstream = await fetchFn(apiUrl, {
+      method: "GET",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${config.token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "AskDube-Update-Gateway",
+      },
+    });
+  } catch {
+    return jsonResponse(502, { ok: false, error: "Unable to contact the GitHub release service." });
+  }
+
+  if (!upstream.ok) {
+    return jsonResponse(upstream.status === 404 ? 404 : 502, {
+      ok: false,
+      error: upstream.status === 404
+        ? "No published AskDube release is available."
+        : "GitHub release lookup failed.",
+    });
+  }
+
+  let release: AskDubeRelease;
+  try {
+    release = await upstream.json() as AskDubeRelease;
+  } catch {
+    return jsonResponse(502, { ok: false, error: "GitHub returned an invalid release response." });
+  }
+
+  if (release.draft || release.prerelease || !/^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(release.tag_name)) {
+    return jsonResponse(502, { ok: false, error: "Latest release is not a supported stable semantic version." });
+  }
+
+  const versionName = release.tag_name.slice(1);
+  const expectedAssetName = `AskDube-${versionName}.apk`;
+  const asset = Array.isArray(release.assets)
+    ? release.assets.find((candidate) => candidate.name === expectedAssetName)
+    : undefined;
+  if (!asset || !Number.isSafeInteger(asset.id) || asset.id <= 0 || !Number.isSafeInteger(asset.size) || asset.size <= 0) {
+    return jsonResponse(502, { ok: false, error: "The latest release does not contain the required direct-download APK asset." });
+  }
+
+  const digest = asset.digest ?? "";
+  if (!/^sha256:[a-f0-9]{64}$/i.test(digest)) {
+    return jsonResponse(502, { ok: false, error: "GitHub has not supplied a verified SHA-256 digest for the APK asset." });
+  }
+
+  const versionCodeMatch = (release.body ?? "").match(/Android versionCode:\s*(\d+)/i);
+  const versionCode = versionCodeMatch ? Number(versionCodeMatch[1]) : NaN;
+  if (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2100000000) {
+    return jsonResponse(502, { ok: false, error: "The release notes do not contain a valid Android versionCode." });
+  }
+
+  const manifest: AskDubeReleaseManifest = {
+    versionName,
+    versionCode,
+    releaseNotes: (release.body ?? "").slice(0, 12_000),
+    apkSizeBytes: asset.size,
+    sha256: digest.slice("sha256:".length).toLowerCase(),
+    downloadUrl: new URL("/v1/updates/apk", requestUrl).toString(),
+    releasePageUrl: `https://github.com/${config.owner}/${config.repository}/releases/tag/${encodeURIComponent(release.tag_name)}`,
+  };
+  return { release, manifest, asset };
+}
+
+async function handleAskDubeUpdateRequest(
+  request: Request,
+  env: Env,
+  fetchFn: typeof fetch
+): Promise<Response> {
+  if (request.method !== "GET") {
+    return jsonResponse(405, { ok: false, error: "Only GET is supported for AskDube updates." });
+  }
+  const url = new URL(request.url);
+  const latest = await getLatestAskDubeRelease(env, url, fetchFn);
+  if (latest instanceof Response) return latest;
+
+  if (url.pathname === "/v1/updates/latest") {
+    return new Response(JSON.stringify({ ok: true, ...latest.manifest }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+
+  const config = releaseConfiguration(env);
+  if (!config) return jsonResponse(503, { ok: false, error: "AskDube update distribution is not configured." });
+
+  let assetResponse: Response;
+  try {
+    assetResponse = await fetchFn(
+      `https://api.github.com/repos/${config.owner}/${config.repository}/releases/assets/${latest.asset.id}`,
+      {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          Accept: "application/octet-stream",
+          Authorization: `Bearer ${config.token}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "AskDube-Update-Gateway",
+        },
+      }
+    );
+  } catch {
+    return jsonResponse(502, { ok: false, error: "Unable to request the APK release asset from GitHub." });
+  }
+
+  if (assetResponse.status === 302 || assetResponse.status === 301) {
+    const location = assetResponse.headers.get("Location");
+    if (!location) return jsonResponse(502, { ok: false, error: "GitHub returned an invalid asset redirect." });
+    let target: URL;
+    try {
+      target = new URL(location);
+    } catch {
+      return jsonResponse(502, { ok: false, error: "GitHub returned an invalid asset URL." });
+    }
+    if (target.protocol !== "https:" ||
+        !["release-assets.githubusercontent.com", "objects.githubusercontent.com"].includes(target.hostname)) {
+      return jsonResponse(502, { ok: false, error: "GitHub redirected the APK to an untrusted asset host." });
+    }
+    try {
+      assetResponse = await fetchFn(target.toString(), { method: "GET", redirect: "follow" });
+    } catch {
+      return jsonResponse(502, { ok: false, error: "The APK download host could not be reached." });
+    }
+  }
+
+  if (!assetResponse.ok || !assetResponse.body) {
+    return jsonResponse(502, { ok: false, error: "The APK asset download failed." });
+  }
+
+  const headers = new Headers({
+    "Content-Type": "application/vnd.android.package-archive",
+    "Content-Disposition": `attachment; filename="AskDube-${latest.manifest.versionName}.apk"`,
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-AskDube-SHA256": latest.manifest.sha256,
+  });
+  const contentLength = assetResponse.headers.get("Content-Length");
+  if (contentLength && /^\d+$/.test(contentLength)) headers.set("Content-Length", contentLength);
+  return new Response(assetResponse.body, { status: 200, headers });
+}
+
 export async function handleRequest(
   request: Request,
   env: Env,
@@ -73,6 +270,10 @@ export async function handleRequest(
         passkeysRpConfigured: Boolean(env.PASSKEY_RP_ID && env.PASSKEY_ORIGIN),
       },
     });
+  }
+
+  if (path === "/v1/updates/latest" || path === "/v1/updates/apk") {
+    return handleAskDubeUpdateRequest(request, env, fetchFn);
   }
 
   const clientIp = request.headers.get("CF-Connecting-IP") ?? "127.0.0.1";
