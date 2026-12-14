@@ -120,7 +120,7 @@ class MainActivity : FragmentActivity() {
                             this@MainActivity,
                             Manifest.permission.POST_NOTIFICATIONS
                         ) == PackageManager.PERMISSION_GRANTED
-                        if (!alreadyAsked && !permissionGranted) {
+                        if (BuildConfig.UPDATE_MANIFEST_URL.isNotBlank() && !alreadyAsked && !permissionGranted) {
                             updatePrefs.edit().putBoolean(
                                 com.askdube.core.update.AppUpdateManager.NOTIFICATION_PERMISSION_REQUESTED_KEY,
                                 true
