@@ -4,7 +4,7 @@
 
 AskDube uses SQLCipher for Android Community Edition **4.21.0** for encrypted Room/SQLite storage.
 
-Copyright (c) 2008-2026, ZETETIC, LLC.
+Copyright (c) 2008-2023, ZETETIC LLC.
 
 The complete SQLCipher Community Edition license is included in the Android application at **Help, Diagnostics & About → Open-source notices → View full licence** and in the resource `app/src/main/res/raw/sqlcipher_community_license.txt`.
 
