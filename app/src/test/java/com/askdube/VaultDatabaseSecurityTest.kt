@@ -1,5 +1,6 @@
 package com.askdube
 
+import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -21,7 +22,7 @@ import java.io.RandomAccessFile
 import java.util.Base64
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(application = VaultDatabaseTestApplication::class, sdk = [35])
 class VaultDatabaseSecurityTest {
     private lateinit var context: Context
     private lateinit var databaseFile: File
@@ -154,3 +155,5 @@ class VaultDatabaseSecurityTest {
         listOf("-wal", "-shm", "-journal").forEach { File(databaseFile.absolutePath + it).delete() }
     }
 }
+
+class VaultDatabaseTestApplication : Application()
