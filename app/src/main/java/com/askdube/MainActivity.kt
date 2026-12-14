@@ -1,7 +1,13 @@
 package com.askdube
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
@@ -30,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -69,11 +76,16 @@ import com.askdube.ui.theme.PrimaryNavy
 
 class MainActivity : FragmentActivity() {
     private val viewModel: AskDubeViewModel by viewModels()
+    private var pendingUpdateVersionCode: Int? = null
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        pendingUpdateVersionCode = intent
+            ?.takeIf { it.action == com.askdube.core.update.AppUpdateManager.ACTION_UPDATE_NOW }
+            ?.getIntExtra(com.askdube.core.update.AppUpdateManager.EXTRA_VERSION_CODE, 0)
+            ?.takeIf { it > 0 }
         enableEdgeToEdge()
         splashScreen.setKeepOnScreenCondition { !viewModel.isAppReady.value }
 
@@ -89,8 +101,42 @@ class MainActivity : FragmentActivity() {
             val windowSizeClass = calculateWindowSizeClass(this)
             val isExpandedWidth = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded
 
-            LaunchedEffect(prefs.onboardingCompleted) {
-                if (prefs.onboardingCompleted) viewModel.checkForAppUpdate()
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { }
+
+            LaunchedEffect(prefs.onboardingCompleted, isLocked) {
+                if (prefs.onboardingCompleted && !isLocked) {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        val updatePrefs = getSharedPreferences(
+                            com.askdube.core.update.AppUpdateManager.UPDATE_PREFERENCES_NAME,
+                            MODE_PRIVATE
+                        )
+                        val alreadyAsked = updatePrefs.getBoolean(
+                            com.askdube.core.update.AppUpdateManager.NOTIFICATION_PERMISSION_REQUESTED_KEY,
+                            false
+                        )
+                        val permissionGranted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!alreadyAsked && !permissionGranted) {
+                            updatePrefs.edit().putBoolean(
+                                com.askdube.core.update.AppUpdateManager.NOTIFICATION_PERMISSION_REQUESTED_KEY,
+                                true
+                            ).apply()
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+
+                    val requestedVersion = pendingUpdateVersionCode
+                    if (requestedVersion != null) {
+                        pendingUpdateVersionCode = null
+                        viewModel.installLatestUpdate(requestedVersion)
+                    } else {
+                        viewModel.checkForAppUpdate()
+                    }
+                }
             }
 
             var lockError by remember { mutableStateOf<String?>(null) }
@@ -186,6 +232,24 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == com.askdube.core.update.AppUpdateManager.ACTION_UPDATE_NOW) {
+            val versionCode = intent.getIntExtra(
+                com.askdube.core.update.AppUpdateManager.EXTRA_VERSION_CODE,
+                0
+            )
+            if (versionCode > 0) {
+                if (viewModel.isLocked.value) {
+                    pendingUpdateVersionCode = versionCode
+                } else {
+                    viewModel.installLatestUpdate(versionCode)
                 }
             }
         }
