@@ -100,6 +100,38 @@ Cloudflare documents a Workers Free allowance of 100,000 requests/day and 10 ms 
 - Do not send documents, matter data, credentials, telemetry or legal content to the update service.
 - No user-visible success message until the installer/system reports the actual outcome.
 
+### Implemented update path
+
+The current development branch now contains:
+- Worker routes `GET /v1/updates/latest` and `GET /v1/updates/apk`.
+- Exact stable-release and APK filename validation, semantic version checks, GitHub asset SHA-256 requirement, and trusted GitHub asset-redirect host validation.
+- Streaming APK proxying; the Worker does not buffer the APK in memory.
+- Android foreground update checks, a per-version **Update later** dismissal, streamed APK download, exact size and SHA-256 verification, and handoff to Android's package installer.
+- An in-app **Update now / Update later** dialog.
+- A Cloudflare Worker deployment workflow and automated gateway tests.
+
+The Android update checker is intentionally inactive in builds where `ASKDUBE_UPDATE_MANIFEST_URL` is empty. This prevents the app from claiming update support before a real gateway URL is configured.
+
+### One-time gateway configuration
+
+Add these GitHub repository Actions secrets:
+
+- `CLOUDFLARE_API_TOKEN` — scoped to deploy Workers scripts and read the account required by Wrangler.
+- `CLOUDFLARE_ACCOUNT_ID`.
+- `ASKDUBE_RELEASES_TOKEN` — a fine-grained GitHub token restricted to this private repository with **Contents: read** only.
+
+The deployment workflow publishes `ASKDUBE_RELEASES_TOKEN` to the Cloudflare Worker secret store and deploys the gateway. The token is never placed in the APK or repository files. After the first successful deployment, copy the actual `workers.dev` URL shown by Wrangler and add this GitHub repository Actions variable:
+
+```text
+ASKDUBE_UPDATE_MANIFEST_URL=https://<actual-worker-host>/v1/updates/latest
+```
+
+Do not leave the angle-bracket example in the variable. The release workflow requires a valid HTTPS URL before it will build or publish a production APK.
+
+The Worker exposes the latest signed APK publicly through its update endpoint. This means the app binary is publicly downloadable even though the source repository remains private. Do not use this architecture if APK downloads must be restricted to authenticated users; that would require an authenticated distribution design.
+
+The app checks for updates when it enters the foreground after onboarding. It does not silently install updates, and it does not promise a push notification while the app is closed. Android may require the user to authorize AskDube as an install source and always controls the final installation confirmation.
+
 ### Activation gate
 
-The update gateway is not considered operational until it is deployed to the user's Cloudflare account, its GitHub read-only secret is configured, a real published signed release is available, and a real Android device successfully checks, downloads, verifies and hands the APK to Android's installer. The Worker URL and trusted update endpoint must then be configured in the Android build. Until those account-specific steps and device tests are completed, the app must not display a fictitious "updates enabled" status.
+The update path is not considered operational until the Worker is deployed to the user's Cloudflare account, its GitHub read-only secret is configured, the real manifest URL is set in the repository variable, a signed production release is published, and a real Android device successfully checks, downloads, verifies and hands the APK to Android's installer. Until those account-specific steps and device tests are completed, the app must not display a fictitious "updates enabled" status.
