@@ -60,6 +60,9 @@ import com.askdube.core.security.KeystoreStatus
 import com.askdube.core.security.PasskeyCredentialManager
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
+import com.askdube.core.update.AppUpdateInstallOutcome
+import com.askdube.core.update.AppUpdateManager
+import com.askdube.core.update.AppUpdateManifest
 import com.askdube.core.work.CloudSyncWorker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -89,6 +92,14 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     private val db = app.database
     private val prefsRepo = app.preferencesRepository
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val appUpdateManager = AppUpdateManager(app, BuildConfig.UPDATE_MANIFEST_URL)
+    private val updatePreferences = app.getSharedPreferences("askdube_app_updates", Application.MODE_PRIVATE)
+    private var updateCheckJob: Job? = null
+    private val _availableUpdate = MutableStateFlow<AppUpdateManifest?>(null)
+    val availableUpdate: StateFlow<AppUpdateManifest?> = _availableUpdate.asStateFlow()
+    private val _isUpdateInstalling = MutableStateFlow(false)
+    val isUpdateInstalling: StateFlow<Boolean> = _isUpdateInstalling.asStateFlow()
 
     val preferences: StateFlow<UserPreferences> = prefsRepo.preferences.stateIn(
         viewModelScope,
@@ -281,6 +292,50 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                 _isLocked.value = true
             }
         }
+    }
+
+    fun checkForAppUpdate() {
+        if (BuildConfig.UPDATE_MANIFEST_URL.isBlank() || updateCheckJob?.isActive == true) return
+        updateCheckJob = viewModelScope.launch {
+            runCatching { appUpdateManager.checkForUpdate() }
+                .onSuccess { update ->
+                    if (update != null) {
+                        val dismissedVersion = updatePreferences.getInt("dismissed_version_code", 0)
+                        if (update.versionCode > dismissedVersion) {
+                            _availableUpdate.value = update
+                        }
+                    }
+                }
+        }
+    }
+
+    fun dismissAppUpdate() {
+        _availableUpdate.value?.let { update ->
+            updatePreferences.edit().putInt("dismissed_version_code", update.versionCode).apply()
+        }
+        _availableUpdate.value = null
+    }
+
+    fun installAppUpdate() {
+        val update = _availableUpdate.value ?: return
+        if (_isUpdateInstalling.value) return
+        viewModelScope.launch {
+            _isUpdateInstalling.value = true
+            appUpdateManager.downloadAndLaunchInstaller(update)
+                .onSuccess { outcome ->
+                    when (outcome) {
+                        AppUpdateInstallOutcome.INSTALLER_LAUNCHED ->
+                            _snackbarMessages.emit("APK downloaded and SHA-256 verified. Complete the update in Android's installer.")
+                        AppUpdateInstallOutcome.INSTALL_PERMISSION_REQUIRED ->
+                            _snackbarMessages.emit("Allow AskDube to install updates in Android settings, then tap Update now again.")
+                    }
+                }
+                .onFailure { error ->
+                    _snackbarMessages.emit("Update blocked: ${error.message ?: "download or verification failed"}.")
+                }
+            _isUpdateInstalling.value = false
+        }
+        if (prefs.onboardingCompleted) checkForAppUpdate()
     }
 
     fun refreshSystemDiagnostics() {
