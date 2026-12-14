@@ -318,23 +318,42 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun installAppUpdate() {
-        val update = _availableUpdate.value ?: return
+        _availableUpdate.value?.let(::performUpdateInstall)
+    }
+
+    fun installLatestUpdate(expectedVersionCode: Int? = null) {
+        if (_isUpdateInstalling.value) return
+        viewModelScope.launch {
+            val update = runCatching { appUpdateManager.checkForUpdate() }.getOrNull()
+            if (update == null || (expectedVersionCode != null && update.versionCode < expectedVersionCode)) {
+                _snackbarMessages.emit("That AskDube update is no longer available. Check for the latest version again.")
+                return@launch
+            }
+            _availableUpdate.value = update
+            performUpdateInstall(update)
+        }
+    }
+
+    private fun performUpdateInstall(update: AppUpdateManifest) {
         if (_isUpdateInstalling.value) return
         viewModelScope.launch {
             _isUpdateInstalling.value = true
-            appUpdateManager.downloadAndLaunchInstaller(update)
-                .onSuccess { outcome ->
-                    when (outcome) {
-                        AppUpdateInstallOutcome.INSTALLER_LAUNCHED ->
-                            _snackbarMessages.emit("APK downloaded and SHA-256 verified. Complete the update in Android's installer.")
-                        AppUpdateInstallOutcome.INSTALL_PERMISSION_REQUIRED ->
-                            _snackbarMessages.emit("Allow AskDube to install updates in Android settings, then tap Update now again.")
+            try {
+                appUpdateManager.downloadAndLaunchInstaller(update)
+                    .onSuccess { outcome ->
+                        when (outcome) {
+                            AppUpdateInstallOutcome.INSTALLER_LAUNCHED ->
+                                _snackbarMessages.emit("APK downloaded and verified. Complete the update in Android's installer.")
+                            AppUpdateInstallOutcome.INSTALL_PERMISSION_REQUIRED ->
+                                _snackbarMessages.emit("Allow AskDube to install updates in Android settings, then tap Update now again.")
+                        }
                     }
-                }
-                .onFailure { error ->
-                    _snackbarMessages.emit("Update blocked: ${error.message ?: "download or verification failed"}.")
-                }
-            _isUpdateInstalling.value = false
+                    .onFailure { error ->
+                        _snackbarMessages.emit("Update blocked: ${error.message ?: "download or verification failed"}.")
+                    }
+            } finally {
+                _isUpdateInstalling.value = false
+            }
         }
     }
 
