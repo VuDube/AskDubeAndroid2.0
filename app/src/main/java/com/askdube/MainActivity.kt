@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -53,7 +54,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.askdube.core.database.MatterStatus
-import com.askdube.AskDubeStartupState
 import com.askdube.core.security.BiometricLockManager
 import com.askdube.ui.navigation.AskDubeRoute
 import com.askdube.ui.navigation.TopLevelDestination
@@ -92,12 +92,13 @@ class MainActivity : FragmentActivity() {
             ?.getIntExtra(com.askdube.core.update.AppUpdateManager.EXTRA_VERSION_CODE, 0)
             ?.takeIf { it > 0 }
         enableEdgeToEdge()
-        splashScreen.setKeepOnScreenCondition {
-            app.startupState.value is AskDubeStartupState.Initializing
-        }
+        splashScreen.setKeepOnScreenCondition { false }
 
         setContent {
             val startupState by app.startupState.collectAsStateWithLifecycle()
+            LaunchedEffect(startupState) {
+                if (startupState is AskDubeStartupState.Ready) viewModel.onAppForegrounded()
+            }
             if (startupState is AskDubeStartupState.Ready) {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
