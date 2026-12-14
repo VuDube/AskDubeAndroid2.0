@@ -94,7 +94,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     private val json = Json { ignoreUnknownKeys = true }
 
     private val appUpdateManager = AppUpdateManager(app, BuildConfig.UPDATE_MANIFEST_URL)
-    private val updatePreferences = app.getSharedPreferences("askdube_app_updates", Application.MODE_PRIVATE)
+    private val updatePreferences = app.getSharedPreferences(AppUpdateManager.UPDATE_PREFERENCES_NAME, Application.MODE_PRIVATE)
     private var updateCheckJob: Job? = null
     private val _availableUpdate = MutableStateFlow<AppUpdateManifest?>(null)
     val availableUpdate: StateFlow<AppUpdateManifest?> = _availableUpdate.asStateFlow()
@@ -301,7 +301,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
             runCatching { appUpdateManager.checkForUpdate() }
                 .onSuccess { update ->
                     if (update != null) {
-                        val dismissedVersion = updatePreferences.getInt("dismissed_version_code", 0)
+                        val dismissedVersion = updatePreferences.getInt(AppUpdateManager.DISMISSED_VERSION_CODE_KEY, 0)
                         if (update.versionCode > dismissedVersion) {
                             _availableUpdate.value = update
                         }
@@ -312,7 +312,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissAppUpdate() {
         _availableUpdate.value?.let { update ->
-            updatePreferences.edit().putInt("dismissed_version_code", update.versionCode).apply()
+            updatePreferences.edit().putInt(AppUpdateManager.DISMISSED_VERSION_CODE_KEY, update.versionCode).apply()
         }
         _availableUpdate.value = null
     }
