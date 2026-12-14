@@ -49,6 +49,7 @@ jobs:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          ASKDUBE_UPDATE_MANIFEST_URL: ${{ vars.ASKDUBE_UPDATE_MANIFEST_URL }}
         run: |
           set -euo pipefail
 
@@ -60,6 +61,11 @@ jobs:
 
           if [[ ! "${VERSION_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Version must be semantic (for example 1.2.0 or 1.2.0-rc.1)."
+            exit 1
+          fi
+
+          if [[ ! "${ASKDUBE_UPDATE_MANIFEST_URL}" =~ ^https://[A-Za-z0-9.-]+/v1/updates/latest$ ]]; then
+            echo "::error::Set repository Actions variable ASKDUBE_UPDATE_MANIFEST_URL to the deployed HTTPS update manifest endpoint."
             exit 1
           fi
 
@@ -85,6 +91,7 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
           echo "version_code=${VERSION_CODE}" >> "${GITHUB_OUTPUT}"
           echo "tag_name=v${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "update_manifest_url=${ASKDUBE_UPDATE_MANIFEST_URL}" >> "${GITHUB_OUTPUT}"
           echo "keystore_path=${KEYSTORE_FILE}" >> "${GITHUB_OUTPUT}"
           echo "Signing keystore and alias validated; signed release is mandatory."
 
@@ -99,6 +106,7 @@ jobs:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          ASKDUBE_UPDATE_MANIFEST_URL: ${{ steps.release.outputs.update_manifest_url }}
         run: |
           set -euo pipefail
           chmod +x ./gradlew
