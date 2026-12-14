@@ -3,11 +3,14 @@ package com.askdube
 import android.app.Application
 import com.askdube.core.ai.LocalInferenceManager
 import com.askdube.core.database.AskDubeDatabase
+import com.askdube.core.datastore.UserPreferencesRepository
 import com.askdube.core.documents.DocumentIngestionService
+import com.askdube.core.forensics.ForensicAuditEngine
+import com.askdube.core.prompts.SkillRegistry
+import com.askdube.core.research.LegalResearchService
 import com.askdube.core.rag.LocalRagEngine
 import com.askdube.core.security.KeystoreCryptoManager
 import com.askdube.core.update.AppUpdateScheduler
-import com.askdube.data.preferences.UserPreferencesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,6 +38,10 @@ class AskDubeApplication : Application() {
         private set
     lateinit var inferenceManager: LocalInferenceManager
         private set
+    lateinit var researchService: LegalResearchService
+        private set
+    lateinit var forensicAuditEngine: ForensicAuditEngine
+        private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _startupState = MutableStateFlow<AskDubeStartupState>(AskDubeStartupState.Initializing)
@@ -52,6 +59,16 @@ class AskDubeApplication : Application() {
 
     suspend fun awaitInitialization(): Boolean {
         return startupState.first { it !is AskDubeStartupState.Initializing } is AskDubeStartupState.Ready
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW &&
+            startupState.value is AskDubeStartupState.Ready &&
+            ::inferenceManager.isInitialized
+        ) {
+            appScope.launch { inferenceManager.unloadModel() }
+        }
     }
 
     private fun launchInitialization() {
@@ -74,11 +91,20 @@ class AskDubeApplication : Application() {
                 )
                 ragEngine = LocalRagEngine(openedDatabase.documentDao())
                 inferenceManager = LocalInferenceManager(this@AskDubeApplication, ragEngine)
+                researchService = LegalResearchService(openedDatabase.draftingAndResearchDao())
+                forensicAuditEngine = ForensicAuditEngine(
+                    documentDao = openedDatabase.documentDao(),
+                    matterDao = openedDatabase.matterDao(),
+                    forensicDao = openedDatabase.forensicDao(),
+                    auditDao = openedDatabase.draftingAndResearchDao()
+                )
 
                 runCatching {
                     val existingProviders = openedDatabase.draftingAndResearchDao().observeCloudProviders().first()
                     if (existingProviders.isEmpty()) {
-                        openedDatabase.draftingAndResearchDao().insertDefaultCloudProviders()
+                        SkillRegistry.defaultCloudProviders.forEach { provider ->
+                            openedDatabase.draftingAndResearchDao().upsertCloudProvider(provider)
+                        }
                     }
                 }
 
