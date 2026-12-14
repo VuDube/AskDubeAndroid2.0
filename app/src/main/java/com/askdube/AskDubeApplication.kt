@@ -54,7 +54,7 @@ class AskDubeApplication : Application() {
             auditDao = database.draftingAndResearchDao()
         )
 
-        AppUpdateScheduler.schedule(this)
+        if (BuildConfig.UPDATE_MANIFEST_URL.isNotBlank()) AppUpdateScheduler.schedule(this)
 
         appScope.launch {
             KeystoreCryptoManager.ensureMasterKey()
