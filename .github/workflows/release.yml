@@ -131,6 +131,7 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           ASKDUBE_UPDATE_MANIFEST_URL: ${{ steps.release.outputs.update_manifest_url }}
+          ASKDUBE_RELEASE_CERT_SHA256: ${{ steps.release.outputs.expected_cert_sha256 }}
         run: |
           set -euo pipefail
           chmod +x ./gradlew
