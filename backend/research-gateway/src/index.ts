@@ -268,12 +268,9 @@ export async function handleRequest(
         exa: Boolean(env.EXA_API_KEY),
         safliiOfficial: true,
         passkeysRpConfigured: Boolean(env.PASSKEY_RP_ID && env.PASSKEY_ORIGIN),
+        updatesConfigured: Boolean(releaseConfiguration(env)),
       },
     });
-  }
-
-  if (path === "/v1/updates/latest" || path === "/v1/updates/apk") {
-    return handleAskDubeUpdateRequest(request, env, fetchFn);
   }
 
   const clientIp = request.headers.get("CF-Connecting-IP") ?? "127.0.0.1";
@@ -281,6 +278,11 @@ export async function handleRequest(
   if (!checkRateLimit(clientIp, maxPerMin)) {
     return jsonResponse(429, { ok: false, error: "Rate limit exceeded. Retry after 60 seconds." });
   }
+
+  if (path === "/v1/updates/latest" || path === "/v1/updates/apk") {
+    return handleAskDubeUpdateRequest(request, env, fetchFn);
+  }
+
 
   let body: Record<string, unknown> = {};
   if (request.method === "POST") {
