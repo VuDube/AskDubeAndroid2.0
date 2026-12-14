@@ -2,7 +2,6 @@ package com.askdube.core.update
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -53,7 +52,13 @@ class AppUpdateManager(
         if (manifestUrl.isBlank()) return@withContext null
 
         val manifestUri = URI(manifestUrl)
-        require(manifestUri.scheme == "https" && !manifestUri.host.isNullOrBlank()) {
+        require(
+            manifestUri.scheme == "https" &&
+                !manifestUri.host.isNullOrBlank() &&
+                manifestUri.userInfo == null &&
+                manifestUri.fragment == null &&
+                manifestUri.path.endsWith("/v1/updates/latest")
+        ) {
             "AskDube update manifest must use HTTPS."
         }
 
@@ -164,6 +169,17 @@ class AppUpdateManager(
             val apkFile = File(directory, "AskDube-$safeVersion.apk")
             apkFile.delete()
 
+            val downloadUri = URI(update.downloadUrl)
+            val manifestUri = URI(manifestUrl)
+            require(
+                downloadUri.scheme == "https" &&
+                    downloadUri.host.equals(manifestUri.host, ignoreCase = true) &&
+                    downloadUri.port == manifestUri.port &&
+                    downloadUri.userInfo == null &&
+                    downloadUri.fragment == null &&
+                    downloadUri.path == "/v1/updates/apk"
+            ) { "APK download URL is outside the configured update gateway." }
+
             val connection = (URL(update.downloadUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
@@ -176,6 +192,8 @@ class AppUpdateManager(
                 check(connection.responseCode == HttpURLConnection.HTTP_OK) {
                     "APK download failed with HTTP ${connection.responseCode}."
                 }
+                val contentType = connection.contentType?.substringBefore(';')?.trim()
+                require(contentType == APK_MIME) { "Update service returned an unexpected APK content type." }
                 val digest = MessageDigest.getInstance("SHA-256")
                 var downloaded = 0L
                 BufferedInputStream(connection.inputStream).use { input ->
