@@ -1,0 +1,173 @@
+package com.askdube
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase as PlatformSQLiteDatabase
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.askdube.core.database.AskDubeDatabase
+import com.askdube.core.database.MatterEntity
+import com.askdube.core.security.VaultDatabaseSecurity
+import kotlinx.coroutines.runBlocking
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.Base64
+
+@RunWith(AndroidJUnit4::class)
+class VaultDatabaseSecurityInstrumentedTest {
+    private lateinit var context: Context
+    private val migrationDatabaseName = "askdube_sqlcipher_migration_test.db"
+    private val tamperDatabaseName = "askdube_sqlcipher_tamper_test.db"
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        cleanDatabase(migrationDatabaseName)
+        cleanDatabase(tamperDatabaseName)
+    }
+
+    @After
+    fun tearDown() {
+        cleanDatabase(migrationDatabaseName)
+        cleanDatabase(tamperDatabaseName)
+    }
+
+    @Test
+    fun migratesRealRoomDatabaseAndPreservesRowsUnderSqlCipher() {
+        val plaintextRoom = createPlaintextRoomDatabase(migrationDatabaseName, "matter-security-test")
+        plaintextRoom.close()
+
+        val passphrase = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
+        VaultDatabaseSecurity.migratePlaintextDatabaseForTest(
+            context = context,
+            passphrase = passphrase,
+            databaseName = migrationDatabaseName
+        )
+
+        val databaseFile = context.getDatabasePath(migrationDatabaseName)
+        assertTrue(databaseFile.exists())
+        assertFalse(hasPlaintextSqliteHeader(databaseFile))
+        assertTrue(VaultDatabaseSecurity.isEncryptedDatabaseForTest(databaseFile, passphrase))
+
+        val plaintextSqliteCannotRead = runCatching {
+            PlatformSQLiteDatabase.openDatabase(
+                databaseFile.absolutePath,
+                null,
+                PlatformSQLiteDatabase.OPEN_READONLY
+            ).use { database ->
+                database.rawQuery("SELECT name FROM matters", null).use { it.moveToFirst() }
+            }
+        }.isFailure
+        assertTrue("The encrypted database must not be readable through platform SQLite.", plaintextSqliteCannotRead)
+
+        val encryptedRoom = Room.databaseBuilder(
+            context,
+            AskDubeDatabase::class.java,
+            migrationDatabaseName
+        )
+            .openHelperFactory(SupportOpenHelperFactory(passphrase.toByteArray(Charsets.UTF_8)))
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val cursor = encryptedRoom.openHelper.writableDatabase.query(
+                "SELECT name FROM matters WHERE id = 'matter-security-test'"
+            )
+            cursor.use {
+                assertTrue(it.moveToFirst())
+                assertTrue(it.getString(0) == "Confidential Matter")
+            }
+        } finally {
+            encryptedRoom.close()
+        }
+
+        val wrongPassphrase = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 2).toByte() })
+        assertFalse(
+            "A wrong passphrase must not authenticate the encrypted database.",
+            VaultDatabaseSecurity.isEncryptedDatabaseForTest(databaseFile, wrongPassphrase)
+        )
+    }
+
+    @Test
+    fun rejectsTamperedEncryptedDatabasePages() {
+        val plaintextRoom = createPlaintextRoomDatabase(tamperDatabaseName, "matter-tamper-test")
+        plaintextRoom.close()
+
+        val passphrase = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 3).toByte() })
+        VaultDatabaseSecurity.migratePlaintextDatabaseForTest(
+            context = context,
+            passphrase = passphrase,
+            databaseName = tamperDatabaseName
+        )
+        val encryptedFile = context.getDatabasePath(tamperDatabaseName)
+        assertTrue(VaultDatabaseSecurity.isEncryptedDatabaseForTest(encryptedFile, passphrase))
+
+        val corruptedFile = File(context.cacheDir, "tampered-askdube.db")
+        encryptedFile.copyTo(corruptedFile, overwrite = true)
+        RandomAccessFile(corruptedFile, "rw").use { file ->
+            file.seek(100L)
+            val original = file.read()
+            file.seek(100L)
+            file.write(original xor 0x7F)
+            file.fd.sync()
+        }
+        assertFalse(VaultDatabaseSecurity.isEncryptedDatabaseForTest(corruptedFile, passphrase))
+        corruptedFile.delete()
+    }
+
+    private fun createPlaintextRoomDatabase(databaseName: String, matterId: String): AskDubeDatabase {
+        val database = Room.databaseBuilder(
+            context,
+            AskDubeDatabase::class.java,
+            databaseName
+        ).allowMainThreadQueries().build()
+
+        runBlocking {
+            database.matterDao().upsertMatter(
+                MatterEntity(
+                    id = matterId,
+                    name = "Confidential Matter",
+                    reference = "SEC-001",
+                    type = "CIVIL",
+                    createdAt = 1_700_000_000_000L,
+                    updatedAt = 1_700_000_000_000L
+                )
+            )
+        }
+        return database
+    }
+
+    private fun hasPlaintextSqliteHeader(file: File): Boolean {
+        val expected = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+        val actual = ByteArray(expected.size)
+        file.inputStream().use { input ->
+            var offset = 0
+            while (offset < actual.size) {
+                val count = input.read(actual, offset, actual.size - offset)
+                if (count < 0) return false
+                offset += count
+            }
+        }
+        return actual.contentEquals(expected)
+    }
+
+    private fun cleanDatabase(databaseName: String) {
+        val file = context.getDatabasePath(databaseName)
+        context.deleteDatabase(databaseName)
+        listOf(
+            file,
+            File(file.parentFile, "$databaseName.plaintext-migration-backup"),
+            File(file.parentFile, "$databaseName.encrypted-migration.tmp"),
+            File(file.absolutePath + "-wal"),
+            File(file.absolutePath + "-shm"),
+            File(file.absolutePath + "-journal")
+        ).forEach { it.delete() }
+    }
+}
