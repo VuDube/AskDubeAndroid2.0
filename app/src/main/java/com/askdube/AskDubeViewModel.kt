@@ -761,31 +761,9 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun queueCloudUpload(doc: DocumentEntity, provider: CloudProviderEntity) {
         viewModelScope.launch {
-            if (provider.connectionStatus == "Not configured" || provider.encryptedConfigJson.isBlank()) {
-                emitMessage("Configure ${provider.displayName} under Cloud Connections first.")
-                return@launch
-            }
-            val jobId = CloudSyncWorker.enqueueUpload(
-                context = app,
-                documentId = doc.id,
-                providerId = provider.providerId,
-                wifiOnly = provider.wifiOnlySync
+            emitMessage(
+                "Cloud backup is disabled. Confidential document originals and extracted Room text are not yet protected by the complete local vault encryption and portable recovery system."
             )
-            val now = DateTimeUtils.nowMillis()
-            db.draftingAndResearchDao().upsertSyncJob(
-                SyncJobEntity(
-                    id = jobId,
-                    documentId = doc.id,
-                    matterId = doc.matterId,
-                    providerId = provider.providerId,
-                    operationType = "ENCRYPTED_UPLOAD",
-                    status = SyncJobStatus.PENDING.name,
-                    totalBytes = doc.sizeBytes,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            )
-            emitMessage("Queued encrypted backup of '${doc.fileName}' to ${provider.displayName}.")
         }
     }
 
