@@ -32,9 +32,11 @@ class AppUpdateCheckWorker(
         val manifestUrl = com.askdube.BuildConfig.UPDATE_MANIFEST_URL
         if (manifestUrl.isBlank()) return Result.success()
 
-        val update = runCatching {
+        val updateCheck = runCatching {
             AppUpdateManager(applicationContext, manifestUrl).checkForUpdate()
-        }.getOrNull() ?: return Result.success()
+        }
+        if (updateCheck.isFailure) return Result.retry()
+        val update = updateCheck.getOrNull() ?: return Result.success()
 
         val preferences = applicationContext.getSharedPreferences(
             AppUpdateManager.UPDATE_PREFERENCES_NAME,
@@ -105,7 +107,7 @@ class AppUpdateCheckWorker(
                 .notify(AppUpdateManager.UPDATE_NOTIFICATION_ID, notification)
             Result.success()
         }.getOrElse {
-            Result.success()
+            Result.retry()
         }
     }
 
