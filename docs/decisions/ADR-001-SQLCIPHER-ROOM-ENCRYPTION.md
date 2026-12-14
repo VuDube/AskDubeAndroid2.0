@@ -22,7 +22,9 @@ Use SQLCipher for Android Community Edition 4.21.0 as the SQLite engine behind R
 - Migrate existing plaintext SQLite using SQLCipher's sqlcipher_export(), preserve a recovery copy until Room opens and validates the encrypted database, then remove the app-visible plaintext backup.
 - Disable Android backup/restore for app-private data because the database key is device-bound.
 - Retain FTS and all Room tables inside the encrypted database.
-- Include the exact upstream Community Edition license and expose it in the app's About screen.
+- Include the current upstream Community Edition license, the LibTomCrypt 1.18.2 Unlicense and SQLite public-domain notice; expose all three in the app's About screen.
+
+SQLCipher 4.21.0 is selected as the latest stable SQLCipher 4 release. The upstream SQLCipher 5.0.0-rc is a release candidate explicitly intended for testing, not production, and is not used here. Moving to SQLCipher 5 requires a separate compatibility and migration review.
 
 ## Alternatives considered
 
@@ -35,7 +37,7 @@ Use SQLCipher for Android Community Edition 4.21.0 as the SQLite engine behind R
 
 - Database pages, Room records, FTS tables and SQLCipher-managed WAL/journal pages are encrypted at rest.
 - SQLCipher adds native binaries and some CPU/IO overhead. Benchmark on the Redmi 15C 4 GB device.
-- The Community Edition license must be reproduced in the distributed app and documentation.
+- The current Community Edition license must be reproduced in the distributed app and documentation. The 4.21.0 Android release uses LibTomCrypt 1.18.2 as its community crypto provider; its Unlicense and SQLite's public-domain notice are also included.
 - The one-time migration must be idempotent and recoverable. It must never overwrite the only readable database copy.
 - The migration's temporary plaintext backup can be deleted from app-visible storage, but flash wear-leveling prevents a software guarantee of forensic overwrite of every historical physical flash cell.
 - The database passphrase is device-bound through Android Keystore. Portable recovery is not implemented by this ADR.
@@ -52,7 +54,10 @@ Use SQLCipher for Android Community Edition 4.21.0 as the SQLite engine behind R
 
 ## References
 
-- https://github.com/sqlcipher/sqlcipher-android
+- https://github.com/sqlcipher/sqlcipher-android/releases
+- https://www.zetetic.net/sqlcipher/community/
+- https://github.com/libtom/libtomcrypt/blob/develop/LICENSE
+- https://sqlite.org/copyright.html
 - https://www.zetetic.net/sqlcipher/sqlcipher-for-android-community/
 - https://www.zetetic.net/sqlcipher/encrypting-plaintext-databases/
 - https://developer.android.com/training/data-storage
