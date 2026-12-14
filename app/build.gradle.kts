@@ -11,6 +11,8 @@ val releaseKeyAlias: String? = System.getenv("RELEASE_KEY_ALIAS")
 val releaseKeyPassword: String? = System.getenv("RELEASE_KEY_PASSWORD")
 val updateManifestUrl = System.getenv("ASKDUBE_UPDATE_MANIFEST_URL")?.trim().orEmpty()
 val escapedUpdateManifestUrl = updateManifestUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+val releaseCertSha256 = System.getenv("ASKDUBE_RELEASE_CERT_SHA256")?.replace(":", "")?.uppercase().orEmpty()
+val escapedReleaseCertSha256 = releaseCertSha256.replace("\\", "\\\\").replace("\"", "\\\"")
 val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeystorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
@@ -30,6 +32,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"${escapedUpdateManifestUrl}\"")
+        buildConfigField("String", "RELEASE_CERT_SHA256", "\"${escapedReleaseCertSha256}\"")
     }
 
     signingConfigs {
