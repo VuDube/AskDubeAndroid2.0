@@ -14,19 +14,9 @@ import androidx.work.WorkerParameters
 import com.askdube.AskDubeApplication
 import com.askdube.core.common.DateTimeUtils
 import com.askdube.core.common.IdGenerator
-import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.ConfidentialityClass
-import com.askdube.core.database.SyncConflictEntity
 import com.askdube.core.database.SyncJobEntity
 import com.askdube.core.database.SyncJobStatus
-import com.askdube.core.security.KeystoreCryptoManager
-import com.askdube.core.storage.S3CompatibleStorageProvider
-import com.askdube.core.storage.S3ProviderConfig
-import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
