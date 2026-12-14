@@ -27,7 +27,7 @@ import java.util.Date
 import javax.crypto.spec.SecretKeySpec
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(application = RobolectricTestApplication::class, sdk = [35])
 class ForensicsAndCryptoTest {
 
     private lateinit var context: Context
@@ -127,6 +127,21 @@ class ForensicsAndCryptoTest {
 
         val tampered = encrypted.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
         assertTrue(KeystoreCryptoManager.decryptEnvelope(tampered, kek).isFailure)
+
+        // Reject malformed framing before reading attacker-controlled lengths.
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(encrypted.copyOf(20), kek).isFailure)
+
+        val invalidWrapIvLength = encrypted.copyOf().also { it[4] = 11 }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidWrapIvLength, kek).isFailure)
+
+        val invalidWrappedDekLength = encrypted.copyOf().also {
+            it[17] = 0
+            it[18] = 47
+        }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidWrappedDekLength, kek).isFailure)
+
+        val invalidDataIvLength = encrypted.copyOf().also { it[67] = 11 }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidDataIvLength, kek).isFailure)
     }
 
     @Test
@@ -137,7 +152,7 @@ class ForensicsAndCryptoTest {
                 endpoint = "https://s3.af-south-1.amazonaws.com",
                 region = "af-south-1",
                 bucket = "askdube-vault",
-                accessKeyId = "AKIAIOSFODNN7EXAMPLE",
+                accessKeyId = "TESTACCESSKEY00000000",
                 secretAccessKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
             )
         )
@@ -152,7 +167,7 @@ class ForensicsAndCryptoTest {
             dateOverride = Date(1_700_000_000_000L)
         )
         val auth = headers["Authorization"].orEmpty()
-        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/"))
+        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=TESTACCESSKEY00000000/"))
         assertTrue(auth.contains("/af-south-1/s3/aws4_request"))
         assertTrue(headers.containsKey("x-amz-date"))
         assertTrue(headers.containsKey("x-amz-content-sha256"))

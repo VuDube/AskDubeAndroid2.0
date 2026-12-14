@@ -45,11 +45,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.askdube.BuildConfig
+import com.askdube.R
 import com.askdube.core.ai.InferenceStatusSnapshot
 import com.askdube.core.ai.ModelLifecycleState
 import com.askdube.core.common.DateTimeUtils
@@ -330,7 +332,7 @@ fun CloudConnectionsScreen(
     var oauthEditingProvider by remember { mutableStateOf<CloudProviderEntity?>(null) }
 
     Scaffold(
-        topBar = { AskDubeTopBar(title = "Cloud Storage & Sync", subtitle = "Zero-Knowledge Keystore Envelope", onBack = onBack) }
+        topBar = { AskDubeTopBar(title = "Cloud Storage & Sync", subtitle = "Setup preview • Secure sync not yet enabled", onBack = onBack) }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -342,7 +344,7 @@ fun CloudConnectionsScreen(
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Text(
-                        text = "Confidential files are encrypted locally with Android Keystore AES-256-GCM before upload. OAuth drives require registered public PKCE Client IDs; S3/R2/B2 buckets use AWS SigV4 with encrypted local credentials.",
+                        text = "Cloud backup and sync are disabled in this build. The existing document-ingestion path still stores plaintext originals and extracted text locally, and portable vault-key recovery is not implemented. Provider connection, configuration, sync and conflict actions are intentionally unavailable. Do not upload confidential legal material. These controls will remain locked until encryption, recovery and provider acceptance tests pass.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(12.dp)
                     )
@@ -360,9 +362,9 @@ fun CloudConnectionsScreen(
                             Text("Conflict: ${conflict.fileName}", fontWeight = FontWeight.SemiBold)
                             Text("Local v${conflict.localVersion} (${conflict.localSha256.take(10)}) vs Remote (${conflict.remoteHashOrEtag.take(10)})", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { onResolveConflict(conflict, "KEEP_BOTH") }) { Text("Keep Both") }
-                                TextButton(onClick = { onResolveConflict(conflict, "KEEP_LOCAL") }) { Text("Keep Local") }
-                                TextButton(onClick = { onResolveConflict(conflict, "KEEP_REMOTE") }) { Text("Keep Remote") }
+                                TextButton(enabled = false, onClick = { onResolveConflict(conflict, "KEEP_BOTH") }) { Text("Keep Both") }
+                                TextButton(enabled = false, onClick = { onResolveConflict(conflict, "KEEP_LOCAL") }) { Text("Keep Local") }
+                                TextButton(enabled = false, onClick = { onResolveConflict(conflict, "KEEP_REMOTE") }) { Text("Keep Remote") }
                             }
                         }
                     }
@@ -400,19 +402,19 @@ fun CloudConnectionsScreen(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Wi-Fi only sync", style = MaterialTheme.typography.bodySmall)
-                                Switch(checked = provider.wifiOnlySync, onCheckedChange = { onToggleWifiOnly(provider) })
+                                Switch(checked = provider.wifiOnlySync, onCheckedChange = { onToggleWifiOnly(provider) }, enabled = false)
                             }
                             Row {
                                 if (isConfigured) {
-                                    TextButton(onClick = { onDisconnect(provider) }) { Text("Disconnect") }
+                                    TextButton(enabled = false, onClick = { onDisconnect(provider) }) { Text("Disconnect") }
                                 }
                                 if (isS3) {
                                     if (isConfigured) {
-                                        TextButton(onClick = { onVerifyS3(provider) }) { Text("Verify") }
+                                        TextButton(enabled = false, onClick = { onVerifyS3(provider) }) { Text("Verify") }
                                     }
-                                    TextButton(onClick = { s3EditingProvider = provider }) { Text("Configure") }
+                                    TextButton(enabled = false, onClick = { s3EditingProvider = provider }) { Text("Configure") }
                                 } else {
-                                    TextButton(onClick = { oauthEditingProvider = provider }) { Text("Client ID") }
+                                    TextButton(enabled = false, onClick = { oauthEditingProvider = provider }) { Text("Client ID") }
                                 }
                             }
                         }
@@ -834,6 +836,21 @@ fun HelpAndDiagnosticsScreen(
     onRefresh: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    var showSqlCipherLicense by remember { mutableStateOf(false) }
+    val thirdPartyLicenseText = remember {
+        buildString {
+            appendLine("SQLCipher Community Edition 4.21.0")
+            appendLine(context.resources.openRawResource(R.raw.sqlcipher_community_license).bufferedReader().use { it.readText() })
+            appendLine()
+            appendLine("LibTomCrypt 1.18.2 — Unlicense")
+            appendLine(context.resources.openRawResource(R.raw.libtomcrypt_unlicense).bufferedReader().use { it.readText() })
+            appendLine()
+            appendLine("SQLite — Public Domain")
+            appendLine(context.resources.openRawResource(R.raw.sqlite_public_domain_notice).bufferedReader().use { it.readText() })
+        }
+    }
+
     Scaffold(
         topBar = { AskDubeTopBar(title = "Help, Diagnostics & About", onBack = onBack) }
     ) { innerPadding ->
@@ -877,6 +894,28 @@ fun HelpAndDiagnosticsScreen(
                         Text("3. Run the 9-Stage Forensic Audit to extract chronologies, ZAR financials, obligations, admissions, SA citations, and contradiction candidates.")
                         Text("4. Use Legal Research for de-identified SA primary source lookups via Cloudflare Gateway or SAFLII.")
                         Text("5. Draft, QA-check, approve, and export to PDF/MD/TXT/HTML/RTF/CSV via SAF.")
+                    }
+                }
+            }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Open-source notices", style = MaterialTheme.typography.titleMedium)
+                        Text("SQLCipher for Android Community Edition 4.21.0 • LibTomCrypt 1.18.2 • SQLite")
+                        Text("Copyright (c) 2008-2026, ZETETIC, LLC")
+                        TextButton(onClick = { showSqlCipherLicense = !showSqlCipherLicense }) {
+                            Text(if (showSqlCipherLicense) "Hide full notices" else "View full licence notices")
+                        }
+                        if (showSqlCipherLicense) {
+                            Text(
+                                thirdPartyLicenseText,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(280.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
             }

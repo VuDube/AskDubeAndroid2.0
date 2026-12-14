@@ -438,17 +438,13 @@ fun LibraryScreen(
     docForCloudBackup?.let { doc ->
         ModalBottomSheet(onDismissRequest = { docForCloudBackup = null }) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Queue Client-Side Encrypted Backup", style = MaterialTheme.typography.titleMedium)
-                Text("File is encrypted with Keystore AES-256-GCM before upload via WorkManager.", style = MaterialTheme.typography.bodySmall)
-                cloudProviders.filter { it.category.contains("S3") }.forEach { prov ->
-                    SecondaryOutlinedButton(
-                        text = "${prov.displayName} (${prov.connectionStatus})",
-                        onClick = {
-                            onQueueCloudUpload(doc, prov)
-                            docForCloudBackup = null
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                Text("Cloud backup is currently disabled", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "AskDube is protecting this workflow by blocking uploads. Original documents and extracted matter text still require the complete encrypted local-vault migration and portable recovery system. No document will be sent to a cloud provider from this screen.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                TextButton(onClick = { docForCloudBackup = null }) {
+                    Text("Close")
                 }
                 Spacer(Modifier.height(16.dp))
             }

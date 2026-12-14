@@ -1,0 +1,52 @@
+name: Android Native Instrumentation Tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "app/src/main/java/com/askdube/core/security/**"
+      - "app/src/main/java/com/askdube/core/database/**"
+      - "app/src/androidTest/**"
+      - "app/build.gradle.kts"
+      - "gradle/libs.versions.toml"
+      - ".github/workflows/android-instrumentation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: askdube-android-instrumentation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sqlcipher-instrumentation:
+    name: SQLCipher Room migration on Android emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run native SQLCipher instrumentation tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          cores: 4
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-metrics -camera-back none
+          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"

@@ -151,3 +151,149 @@ test("Rate limiter enforces max requests per minute", async () => {
   assert.equal(r2.status, 200);
   assert.equal(r3.status, 429);
 });
+
+
+test("GET /v1/updates/latest exposes only validated stable APK release metadata", async () => {
+  clearRateLimitsForTesting();
+  let requestHeaders;
+  const mockFetch = async (input, init = {}) => {
+    assert.equal(String(input), "https://api.github.com/repos/VuDube/AskDubeAndroid2.0/releases/latest");
+    requestHeaders = new Headers(init.headers);
+    return new Response(JSON.stringify({
+      tag_name: "v1.4.2",
+      name: "AskDube 1.4.2",
+      body: "## What's new\n- Security and stability improvements.\n\nAndroid versionCode: 1042",
+      draft: false,
+      prerelease: false,
+      assets: [{
+        id: 77,
+        name: "AskDube-1.4.2.apk",
+        size: 987654,
+        digest: "sha256:" + "a".repeat(64),
+      }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  const response = await handleRequest(
+    new Request("https://updates.example.workers.dev/v1/updates/latest"),
+    {
+      ASKDUBE_RELEASES_TOKEN: "server-only-token",
+      ASKDUBE_RELEASES_OWNER: "VuDube",
+      ASKDUBE_RELEASES_REPOSITORY: "AskDubeAndroid2.0",
+    },
+    mockFetch
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(requestHeaders.get("Authorization"), "Bearer server-only-token");
+  const manifest = await response.json();
+  assert.equal(manifest.versionName, "1.4.2");
+  assert.equal(manifest.versionCode, 1042);
+  assert.equal(manifest.apkSizeBytes, 987654);
+  assert.equal(manifest.sha256, "a".repeat(64));
+  assert.equal(manifest.downloadUrl, "https://updates.example.workers.dev/v1/updates/apk");
+  assert.equal(JSON.stringify(manifest).includes("server-only-token"), false);
+});
+
+test("GET /v1/updates/latest fails closed when release distribution is not configured", async () => {
+  clearRateLimitsForTesting();
+  const response = await handleRequest(
+    new Request("https://updates.example.workers.dev/v1/updates/latest"),
+    {}
+  );
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).ok, false);
+});
+
+test("GET /v1/updates/apk streams the exact APK through a trusted GitHub asset redirect", async () => {
+  clearRateLimitsForTesting();
+  const calls = [];
+  const mockFetch = async (input, init = {}) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url.endsWith("/releases/latest")) {
+      return new Response(JSON.stringify({
+        tag_name: "v1.4.2",
+        body: "Android versionCode: 1042",
+        draft: false,
+        prerelease: false,
+        assets: [{
+          id: 77,
+          name: "AskDube-1.4.2.apk",
+          size: 4,
+          digest: "sha256:" + "b".repeat(64),
+        }],
+      }), { status: 200 });
+    }
+    if (url.endsWith("/releases/assets/77")) {
+      assert.equal(init.redirect, "manual");
+      assert.equal(new Headers(init.headers).get("Authorization"), "Bearer server-only-token");
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "https://release-assets.githubusercontent.com/askdube/release.apk?token=temporary" },
+      });
+    }
+    assert.equal(url, "https://release-assets.githubusercontent.com/askdube/release.apk?token=temporary");
+    assert.equal(new Headers(init.headers).has("Authorization"), false);
+    return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+      status: 200,
+      headers: { "Content-Length": "4" },
+    });
+  };
+
+  const response = await handleRequest(
+    new Request("https://updates.example.workers.dev/v1/updates/apk"),
+    {
+      ASKDUBE_RELEASES_TOKEN: "server-only-token",
+      ASKDUBE_RELEASES_OWNER: "VuDube",
+      ASKDUBE_RELEASES_REPOSITORY: "AskDubeAndroid2.0",
+    },
+    mockFetch
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Content-Type"), "application/vnd.android.package-archive");
+  assert.equal(response.headers.get("Content-Disposition"), 'attachment; filename="AskDube-1.4.2.apk"');
+  assert.equal(response.headers.get("X-AskDube-SHA256"), "b".repeat(64));
+  assert.deepEqual(Array.from(new Uint8Array(await response.arrayBuffer())), [0x50, 0x4b, 0x03, 0x04]);
+  assert.equal(calls.length, 3);
+});
+
+test("GET /v1/updates/apk rejects untrusted asset redirects", async () => {
+  clearRateLimitsForTesting();
+  let assetFetches = 0;
+  const mockFetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/releases/latest")) {
+      return new Response(JSON.stringify({
+        tag_name: "v1.4.2",
+        body: "Android versionCode: 1042",
+        draft: false,
+        prerelease: false,
+        assets: [{
+          id: 77,
+          name: "AskDube-1.4.2.apk",
+          size: 4,
+          digest: "sha256:" + "c".repeat(64),
+        }],
+      }), { status: 200 });
+    }
+    assetFetches += 1;
+    return new Response(null, {
+      status: 302,
+      headers: { Location: "https://attacker.example/evil.apk" },
+    });
+  };
+
+  const response = await handleRequest(
+    new Request("https://updates.example.workers.dev/v1/updates/apk"),
+    {
+      ASKDUBE_RELEASES_TOKEN: "server-only-token",
+      ASKDUBE_RELEASES_OWNER: "VuDube",
+      ASKDUBE_RELEASES_REPOSITORY: "AskDubeAndroid2.0",
+    },
+    mockFetch
+  );
+  assert.equal(response.status, 502);
+  assert.equal(assetFetches, 1);
+});

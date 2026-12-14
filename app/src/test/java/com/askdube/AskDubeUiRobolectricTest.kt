@@ -23,7 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], qualifiers = "w411dp-h915dp")
+@Config(application = RobolectricTestApplication::class, sdk = [35], qualifiers = "w411dp-h915dp")
 class AskDubeUiRobolectricTest {
 
     @get:Rule

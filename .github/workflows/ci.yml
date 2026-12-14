@@ -31,12 +31,6 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Provision debug keystore if generated base64 exists
-        run: |
-          if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          fi
-
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
@@ -72,10 +66,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22.18
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22.18'
 
       - name: Run Gateway unit & safety tests
-        run: node --test backend/research-gateway/test/gateway.test.mjs
+        run: node --experimental-strip-types --test backend/research-gateway/test/gateway.test.mjs
