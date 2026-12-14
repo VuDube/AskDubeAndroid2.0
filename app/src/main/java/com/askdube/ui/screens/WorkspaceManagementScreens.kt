@@ -45,11 +45,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.askdube.BuildConfig
+import com.askdube.R
 import com.askdube.core.ai.InferenceStatusSnapshot
 import com.askdube.core.ai.ModelLifecycleState
 import com.askdube.core.common.DateTimeUtils
@@ -834,6 +836,14 @@ fun HelpAndDiagnosticsScreen(
     onRefresh: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    var showSqlCipherLicense by remember { mutableStateOf(false) }
+    val sqlCipherLicense = remember {
+        context.resources.openRawResource(R.raw.sqlcipher_community_license)
+            .bufferedReader()
+            .use { it.readText() }
+    }
+
     Scaffold(
         topBar = { AskDubeTopBar(title = "Help, Diagnostics & About", onBack = onBack) }
     ) { innerPadding ->
@@ -877,6 +887,28 @@ fun HelpAndDiagnosticsScreen(
                         Text("3. Run the 9-Stage Forensic Audit to extract chronologies, ZAR financials, obligations, admissions, SA citations, and contradiction candidates.")
                         Text("4. Use Legal Research for de-identified SA primary source lookups via Cloudflare Gateway or SAFLII.")
                         Text("5. Draft, QA-check, approve, and export to PDF/MD/TXT/HTML/RTF/CSV via SAF.")
+                    }
+                }
+            }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Open-source notices", style = MaterialTheme.typography.titleMedium)
+                        Text("SQLCipher for Android Community Edition 4.21.0")
+                        Text("Copyright (c) 2008-2026, ZETETIC, LLC")
+                        TextButton(onClick = { showSqlCipherLicense = !showSqlCipherLicense }) {
+                            Text(if (showSqlCipherLicense) "Hide full licence" else "View full licence")
+                        }
+                        if (showSqlCipherLicense) {
+                            Text(
+                                sqlCipherLicense,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(280.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
             }
