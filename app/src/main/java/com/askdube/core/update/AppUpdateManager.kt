@@ -1,0 +1,222 @@
+package com.askdube.core.update
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.askdube.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.security.MessageDigest
+
+data class AppUpdateManifest(
+    val versionName: String,
+    val versionCode: Int,
+    val releaseNotes: String,
+    val apkSizeBytes: Long,
+    val sha256: String,
+    val downloadUrl: String,
+    val releasePageUrl: String
+)
+
+enum class AppUpdateInstallOutcome {
+    INSTALLER_LAUNCHED,
+    INSTALL_PERMISSION_REQUIRED
+}
+
+/**
+ * Checks the configured HTTPS update gateway and downloads only a manifest-matched APK.
+ * The Android package installer remains responsible for enforcing the app signing identity.
+ */
+class AppUpdateManager(
+    private val context: Context,
+    private val manifestUrl: String
+) {
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        private const val READ_TIMEOUT_MS = 30_000
+        private const val MAX_MANIFEST_BYTES = 32 * 1024L
+        private const val MAX_APK_BYTES = 300L * 1024L * 1024L
+        private const val APK_MIME = "application/vnd.android.package-archive"
+    }
+
+    suspend fun checkForUpdate(): AppUpdateManifest? = withContext(Dispatchers.IO) {
+        if (manifestUrl.isBlank()) return@withContext null
+
+        val manifestUri = URI(manifestUrl)
+        require(manifestUri.scheme == "https" && !manifestUri.host.isNullOrBlank()) {
+            "AskDube update manifest must use HTTPS."
+        }
+
+        val connection = (URL(manifestUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = false
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+
+        try {
+            val status = connection.responseCode
+            check(status == HttpURLConnection.HTTP_OK) {
+                "Update service returned HTTP $status."
+            }
+            val declaredLength = connection.getHeaderField("Content-Length")?.toLongOrNull()
+            require(declaredLength == null || declaredLength in 1..MAX_MANIFEST_BYTES) {
+                "Update manifest exceeds the permitted size."
+            }
+
+            val payload = connection.inputStream.use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(4096)
+                var total = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    require(total <= MAX_MANIFEST_BYTES) { "Update manifest exceeds the permitted size." }
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray()
+            }
+
+            val json = JSONObject(String(payload, Charsets.UTF_8))
+            require(json.optBoolean("ok", false)) { "Update service did not confirm a valid response." }
+
+            val versionName = json.getString("versionName")
+            require(Regex("^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$").matches(versionName)) {
+                "Update manifest contains an invalid version name."
+            }
+            val versionCode = json.getInt("versionCode")
+            require(versionCode in 1..2_100_000_000) { "Update manifest contains an invalid version code." }
+
+            val apkSize = json.getLong("apkSizeBytes")
+            require(apkSize in 1..MAX_APK_BYTES) { "APK size is outside the allowed range." }
+
+            val sha256 = json.getString("sha256").lowercase()
+            require(Regex("^[a-f0-9]{64}$").matches(sha256)) { "Update manifest contains an invalid SHA-256 digest." }
+
+            val downloadUrl = json.getString("downloadUrl")
+            val downloadUri = URI(downloadUrl)
+            require(
+                downloadUri.scheme == "https" &&
+                    downloadUri.host.equals(manifestUri.host, ignoreCase = true) &&
+                    downloadUri.userInfo == null &&
+                    downloadUri.fragment == null
+            ) { "APK download URL does not match the configured HTTPS update gateway." }
+
+            val releasePageUrl = json.getString("releasePageUrl")
+            val releaseUri = URI(releasePageUrl)
+            require(
+                releaseUri.scheme == "https" &&
+                    releaseUri.host.equals("github.com", ignoreCase = true) &&
+                    releaseUri.userInfo == null
+            ) { "Release page URL is not a trusted GitHub URL." }
+
+            val update = AppUpdateManifest(
+                versionName = versionName,
+                versionCode = versionCode,
+                releaseNotes = json.optString("releaseNotes", "").take(12_000),
+                apkSizeBytes = apkSize,
+                sha256 = sha256,
+                downloadUrl = downloadUrl,
+                releasePageUrl = releasePageUrl
+            )
+            update.takeIf { it.versionCode > BuildConfig.VERSION_CODE }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    suspend fun downloadAndLaunchInstaller(
+        update: AppUpdateManifest
+    ): Result<AppUpdateInstallOutcome> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(update.versionCode > BuildConfig.VERSION_CODE) { "This update is not newer than the installed version." }
+            require(update.apkSizeBytes in 1..MAX_APK_BYTES) { "APK size is outside the allowed range." }
+            require(Regex("^[a-f0-9]{64}$").matches(update.sha256)) { "Invalid APK checksum." }
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(settingsIntent)
+                return@runCatching AppUpdateInstallOutcome.INSTALL_PERMISSION_REQUIRED
+            }
+
+            val directory = File(context.cacheDir, "updates").apply {
+                check(isDirectory || mkdirs()) { "Unable to create the update download directory." }
+            }
+            val safeVersion = update.versionName.replace(Regex("[^A-Za-z0-9._+-]"), "_")
+            val apkFile = File(directory, "AskDube-$safeVersion.apk")
+            apkFile.delete()
+
+            val connection = (URL(update.downloadUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", APK_MIME)
+            }
+
+            try {
+                check(connection.responseCode == HttpURLConnection.HTTP_OK) {
+                    "APK download failed with HTTP ${connection.responseCode}."
+                }
+                val digest = MessageDigest.getInstance("SHA-256")
+                var downloaded = 0L
+                BufferedInputStream(connection.inputStream).use { input ->
+                    FileOutputStream(apkFile).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            downloaded += count
+                            require(downloaded <= update.apkSizeBytes) { "Downloaded APK is larger than the release manifest." }
+                            digest.update(buffer, 0, count)
+                            output.write(buffer, 0, count)
+                        }
+                        output.fd.sync()
+                    }
+                }
+
+                require(downloaded == update.apkSizeBytes) { "Downloaded APK size does not match the release manifest." }
+                val actualDigest = digest.digest().joinToString("") { "%02x".format(it) }
+                require(actualDigest == update.sha256) { "APK SHA-256 verification failed. Installation was blocked." }
+            } catch (error: Throwable) {
+                apkFile.delete()
+                throw error
+            } finally {
+                connection.disconnect()
+            }
+
+            val contentUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.updates.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, APK_MIME)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            check(installIntent.resolveActivity(context.packageManager) != null) {
+                "No Android package installer is available on this device."
+            }
+            context.startActivity(installIntent)
+            AppUpdateInstallOutcome.INSTALLER_LAUNCHED
+        }
+    }
+}
