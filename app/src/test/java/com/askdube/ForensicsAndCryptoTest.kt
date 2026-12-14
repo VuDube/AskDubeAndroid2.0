@@ -27,7 +27,7 @@ import java.util.Date
 import javax.crypto.spec.SecretKeySpec
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(application = RobolectricTestApplication::class, sdk = [35])
 class ForensicsAndCryptoTest {
 
     private lateinit var context: Context
