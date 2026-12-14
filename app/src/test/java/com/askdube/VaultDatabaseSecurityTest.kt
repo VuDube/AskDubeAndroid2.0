@@ -1,13 +1,11 @@
 package com.askdube
 
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase as PlatformSQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.security.VaultDatabaseSecurity
-import net.zetetic.database.sqlcipher.SQLiteDatabase as CipherSQLiteDatabase
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -17,6 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.Base64
@@ -51,7 +50,7 @@ class VaultDatabaseSecurityTest {
             VaultDatabaseSecurity.DATABASE_NAME
         ).allowMainThreadQueries().build()
 
-        plaintextRoom.matterDao().upsertMatter(
+        runBlocking { plaintextRoom.matterDao().upsertMatter(
             MatterEntity(
                 id = "matter-security-test",
                 name = "Confidential Matter",
@@ -60,7 +59,7 @@ class VaultDatabaseSecurityTest {
                 createdAt = 1_700_000_000_000L,
                 updatedAt = 1_700_000_000_000L
             )
-        )
+        ) }
         plaintextRoom.close()
 
         val passphrase = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
@@ -107,7 +106,7 @@ class VaultDatabaseSecurityTest {
             AskDubeDatabase::class.java,
             VaultDatabaseSecurity.DATABASE_NAME
         ).allowMainThreadQueries().build()
-        plaintextRoom.matterDao().upsertMatter(
+        runBlocking { plaintextRoom.matterDao().upsertMatter(
             MatterEntity(
                 id = "tamper-test",
                 name = "Tamper Matter",
@@ -116,7 +115,7 @@ class VaultDatabaseSecurityTest {
                 createdAt = 1L,
                 updatedAt = 1L
             )
-        )
+        ) }
         plaintextRoom.close()
 
         val passphrase = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 3).toByte() })
