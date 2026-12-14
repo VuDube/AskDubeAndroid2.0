@@ -111,7 +111,8 @@ The current development branch now contains:
 - Worker routes `GET /v1/updates/latest` and `GET /v1/updates/apk`.
 - Exact stable-release and APK filename validation, semantic version checks, GitHub asset SHA-256 requirement, and trusted GitHub asset-redirect host validation.
 - Streaming APK proxying; the Worker does not buffer the APK in memory.
-- Android foreground update checks, a per-version **Update later** dismissal, streamed APK download, exact size and SHA-256 verification, and handoff to Android's package installer.
+- Android foreground update checks, a per-version **Update later** dismissal, streamed APK download, exact size and SHA-256 verification, package/version/pinned-certificate verification, and handoff to Android's package installer.
+- A best-effort 24-hour WorkManager check that posts an Android notification with **Update now** and **Update later** actions. WorkManager scheduling is controlled by Android and is not an exact-time or push-notification guarantee; Android 13+ notification permission is required.
 - An in-app **Update now / Update later** dialog.
 - A Cloudflare Worker deployment workflow and automated gateway tests.
 
@@ -135,7 +136,7 @@ Do not leave the angle-bracket example in the variable. The release workflow req
 
 The Worker exposes the latest signed APK publicly through its update endpoint. This means the app binary is publicly downloadable even though the source repository remains private. Do not use this architecture if APK downloads must be restricted to authenticated users; that would require an authenticated distribution design.
 
-The app checks for updates when it enters the foreground after onboarding. It does not silently install updates, and it does not promise a push notification while the app is closed. Android may require the user to authorize AskDube as an install source and always controls the final installation confirmation.
+The app checks for updates when it enters the foreground after onboarding and also schedules a best-effort daily WorkManager check. When Android runs that worker and notifications are permitted, it posts an update notification with **Update now** and **Update later**. WorkManager may defer or skip execution because of Doze, battery restrictions, force-stop, network availability or OEM policies; it is not push messaging and cannot guarantee an exact notification time. The in-app prompt remains available on foreground entry. Update now downloads and verifies the APK, then hands it to Android. Android may require the user to authorize AskDube as an install source and always controls the final installation confirmation.
 
 ### Activation gate
 
