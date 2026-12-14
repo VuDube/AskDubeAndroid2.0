@@ -10,6 +10,7 @@ import com.askdube.core.prompts.SkillRegistry
 import com.askdube.core.rag.LocalRagEngine
 import com.askdube.core.research.LegalResearchService
 import com.askdube.core.security.KeystoreCryptoManager
+import com.askdube.core.update.AppUpdateScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +53,8 @@ class AskDubeApplication : Application() {
             forensicDao = database.forensicDao(),
             auditDao = database.draftingAndResearchDao()
         )
+
+        AppUpdateScheduler.schedule(this)
 
         appScope.launch {
             KeystoreCryptoManager.ensureMasterKey()
