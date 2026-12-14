@@ -20,6 +20,10 @@ The release workflow requires these repository Actions secrets:
 - `RELEASE_KEY_ALIAS`
 - `RELEASE_KEY_PASSWORD`
 
+Also add this repository Actions variable:
+
+- `ASKDUBE_RELEASE_CERT_SHA256` — the colon-separated SHA-256 certificate fingerprint printed by the keystore generator. This pins the signing identity across all releases.
+
 Generate the key once on a trusted computer with JDK/keytool, OpenSSL and GitHub CLI installed:
 
 ```bash
@@ -35,9 +39,10 @@ gh secret set RELEASE_KEYSTORE_BASE64 < ./signing-artifacts/askdube-release.p12.
 gh secret set RELEASE_KEYSTORE_PASSWORD --body "THE_GENERATED_STORE_PASSWORD"
 gh secret set RELEASE_KEY_ALIAS --body "askdube-release"
 gh secret set RELEASE_KEY_PASSWORD --body "THE_GENERATED_KEY_PASSWORD"
+gh variable set ASKDUBE_RELEASE_CERT_SHA256 --body "THE_SHA256_FINGERPRINT_FROM_THE_GENERATOR"
 ```
 
-Replace the password examples with the exact values in the generated local credentials summary. Do not paste passwords into chat or source files. Verify all four secrets exist in GitHub repository Settings → Secrets and variables → Actions. GitHub intentionally does not reveal stored secret values.
+Replace the password examples with the exact values in the generated local credentials summary. Do not paste passwords into chat or source files. Verify all four secrets and the signing-fingerprint variable exist in GitHub repository Settings → Secrets and variables → Actions. GitHub intentionally does not reveal stored secret values. Set the fingerprint variable without changing its hex digits; the workflow normalises colons and letter case.
 
 **Do not generate a second key to solve a missing-secret error.** Recover the original keystore and credentials. If the key is lost, an APK signed with a new key cannot normally update installations signed by the old key.
 
