@@ -292,6 +292,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                 _isLocked.value = true
             }
         }
+        if (prefs.onboardingCompleted) checkForAppUpdate()
     }
 
     fun checkForAppUpdate() {
@@ -335,7 +336,6 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                 }
             _isUpdateInstalling.value = false
         }
-        if (prefs.onboardingCompleted) checkForAppUpdate()
     }
 
     fun refreshSystemDiagnostics() {
