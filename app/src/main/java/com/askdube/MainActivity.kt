@@ -10,7 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -34,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.content.ContextCompat
@@ -50,6 +53,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.askdube.core.database.MatterStatus
+import com.askdube.AskDubeStartupState
 import com.askdube.core.security.BiometricLockManager
 import com.askdube.ui.navigation.AskDubeRoute
 import com.askdube.ui.navigation.TopLevelDestination
@@ -82,14 +86,19 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        val app = application as AskDubeApplication
         pendingUpdateVersionCode = intent
             ?.takeIf { it.action == com.askdube.core.update.AppUpdateManager.ACTION_UPDATE_NOW }
             ?.getIntExtra(com.askdube.core.update.AppUpdateManager.EXTRA_VERSION_CODE, 0)
             ?.takeIf { it > 0 }
         enableEdgeToEdge()
-        splashScreen.setKeepOnScreenCondition { !viewModel.isAppReady.value }
+        splashScreen.setKeepOnScreenCondition {
+            app.startupState.value is AskDubeStartupState.Initializing
+        }
 
         setContent {
+            val startupState by app.startupState.collectAsStateWithLifecycle()
+            if (startupState is AskDubeStartupState.Ready) {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
             val telemetry by viewModel.deviceTelemetry.collectAsStateWithLifecycle()
@@ -234,6 +243,18 @@ class MainActivity : FragmentActivity() {
                     )
                 }
             }
+            } else {
+                AskDubeTheme {
+                    when (val state = startupState) {
+                        AskDubeStartupState.Initializing -> AskDubeStartupScreen()
+                        AskDubeStartupState.Ready -> Unit
+                        is AskDubeStartupState.Failed -> AskDubeStartupFailureScreen(
+                            message = state.userMessage,
+                            onRetry = app::retryInitialization
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -246,11 +267,55 @@ class MainActivity : FragmentActivity() {
                 0
             )
             if (versionCode > 0) {
-                if (viewModel.isLocked.value) {
+                val app = application as AskDubeApplication
+                if (app.startupState.value !is AskDubeStartupState.Ready || viewModel.isLocked.value) {
                     pendingUpdateVersionCode = versionCode
                 } else {
                     viewModel.installLatestUpdate(versionCode)
                 }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun AskDubeStartupScreen() {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            CircularProgressIndicator()
+            Text("Securing your local workspace…", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "AskDube is opening the encrypted matter database. Your legal documents remain on this device.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+}
+
+@Composable
+private fun AskDubeStartupFailureScreen(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text("Local workspace unavailable", style = MaterialTheme.typography.titleLarge)
+            Text(message, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onRetry) {
+                Text("Retry")
             }
         }
     }
