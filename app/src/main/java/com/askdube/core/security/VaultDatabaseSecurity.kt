@@ -36,7 +36,6 @@ class VaultDatabaseSecurity private constructor(
                 "The temporary encrypted database file could not be removed."
             }
         }
-        deleteSidecars(databaseFile)
     }
 
     fun rollbackAfterRoomOpenFailure() {
