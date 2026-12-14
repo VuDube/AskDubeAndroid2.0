@@ -42,6 +42,16 @@ class AppUpdateManager(
     private val manifestUrl: String
 ) {
     companion object {
+        const val UPDATE_PREFERENCES_NAME = "askdube_app_updates"
+        const val DISMISSED_VERSION_CODE_KEY = "dismissed_version_code"
+        const val NOTIFICATION_PERMISSION_REQUESTED_KEY = "notification_permission_requested"
+        const val UPDATE_NOTIFICATION_CHANNEL_ID = "askdube_app_updates"
+        const val UPDATE_NOTIFICATION_ID = 74101
+        const val UPDATE_CHECK_WORK_NAME = "askdube_periodic_update_check"
+        const val ACTION_UPDATE_NOW = "com.aistudio.askdube.legalza.action.UPDATE_NOW"
+        const val ACTION_UPDATE_LATER = "com.aistudio.askdube.legalza.action.UPDATE_LATER"
+        const val EXTRA_VERSION_CODE = "askdube_update_version_code"
+
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 30_000
         private const val MAX_MANIFEST_BYTES = 32 * 1024L
