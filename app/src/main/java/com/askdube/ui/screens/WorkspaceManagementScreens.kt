@@ -838,10 +838,17 @@ fun HelpAndDiagnosticsScreen(
 ) {
     val context = LocalContext.current
     var showSqlCipherLicense by remember { mutableStateOf(false) }
-    val sqlCipherLicense = remember {
-        context.resources.openRawResource(R.raw.sqlcipher_community_license)
-            .bufferedReader()
-            .use { it.readText() }
+    val thirdPartyLicenseText = remember {
+        buildString {
+            appendLine("SQLCipher Community Edition 4.21.0")
+            appendLine(context.resources.openRawResource(R.raw.sqlcipher_community_license).bufferedReader().use { it.readText() })
+            appendLine()
+            appendLine("LibTomCrypt 1.18.2 — Unlicense")
+            appendLine(context.resources.openRawResource(R.raw.libtomcrypt_unlicense).bufferedReader().use { it.readText() })
+            appendLine()
+            appendLine("SQLite — Public Domain")
+            appendLine(context.resources.openRawResource(R.raw.sqlite_public_domain_notice).bufferedReader().use { it.readText() })
+        }
     }
 
     Scaffold(
@@ -894,14 +901,14 @@ fun HelpAndDiagnosticsScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Open-source notices", style = MaterialTheme.typography.titleMedium)
-                        Text("SQLCipher for Android Community Edition 4.21.0")
+                        Text("SQLCipher for Android Community Edition 4.21.0 • LibTomCrypt 1.18.2 • SQLite")
                         Text("Copyright (c) 2008-2026, ZETETIC, LLC")
                         TextButton(onClick = { showSqlCipherLicense = !showSqlCipherLicense }) {
-                            Text(if (showSqlCipherLicense) "Hide full licence" else "View full licence")
+                            Text(if (showSqlCipherLicense) "Hide full notices" else "View full licence notices")
                         }
                         if (showSqlCipherLicense) {
                             Text(
-                                sqlCipherLicense,
+                                thirdPartyLicenseText,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(280.dp)
