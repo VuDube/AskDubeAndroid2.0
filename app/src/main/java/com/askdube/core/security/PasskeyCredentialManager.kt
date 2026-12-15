@@ -15,6 +15,7 @@ import java.net.URL
 
 enum class PasskeyBackendState {
     BACKEND_NOT_CONFIGURED,
+    VERIFICATION_UNAVAILABLE,
     READY_FOR_REGISTRATION,
     REGISTERED
 }
@@ -34,7 +35,9 @@ object PasskeyCredentialManager {
 
     fun inspectBackendState(gatewayBaseUrl: String, hasRegisteredPasskey: Boolean): PasskeyBackendState {
         if (gatewayBaseUrl.isBlank()) return PasskeyBackendState.BACKEND_NOT_CONFIGURED
-        return if (hasRegisteredPasskey) PasskeyBackendState.REGISTERED else PasskeyBackendState.READY_FOR_REGISTRATION
+        // A configured URL is not proof that a WebAuthn relying party can verify credentials.
+        // The current gateway intentionally fails closed, so local credential records are not trusted.
+        return PasskeyBackendState.VERIFICATION_UNAVAILABLE
     }
 
     suspend fun registerPasskey(
@@ -65,8 +68,19 @@ object PasskeyCredentialManager {
                 .put("credentialJson", response.registrationResponseJson)
                 .toString()
         )
-        val credentialId = JSONObject(verifyResult).optString("credentialId")
-            .ifBlank { JSONObject(response.registrationResponseJson).optString("id", "rp-credential") }
+        val verification = JSONObject(verifyResult)
+        if (!verification.optBoolean("ok", false) || !verification.optBoolean("verified", false)) {
+            error(
+                verification.optString(
+                    "error",
+                    "The relying-party server did not cryptographically verify this passkey registration."
+                )
+            )
+        }
+        val credentialId = verification.optString("credentialId")
+        require(credentialId.isNotBlank()) {
+            "The relying-party server did not return a persisted credential identifier."
+        }
 
         PasskeyRegistrationOutcome(
             credentialId = credentialId,
@@ -103,10 +117,19 @@ object PasskeyCredentialManager {
                 .toString()
         )
         val verifyObj = JSONObject(verifyBody)
-        if (!verifyObj.optBoolean("ok", false)) {
-            error("Relying-party gateway rejected passkey assertion.")
+        if (!verifyObj.optBoolean("ok", false) || !verifyObj.optBoolean("verified", false)) {
+            error(
+                verifyObj.optString(
+                    "error",
+                    "The relying-party server did not cryptographically verify this passkey assertion."
+                )
+            )
         }
-        verifyObj.optString("credentialId").ifBlank { "verified-passkey" }
+        verifyObj.optString("credentialId").also { id ->
+            require(id.isNotBlank()) {
+                "The relying-party server did not return a verified credential identifier."
+            }
+        }
     }
 
     private suspend fun fetchChallenge(endpoint: String, payload: String): String = withContext(Dispatchers.IO) {
