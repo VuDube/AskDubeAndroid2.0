@@ -134,9 +134,6 @@ class DocumentIngestionService(
     private val auditDao: DraftingAndResearchDao,
     private val ocrEngine: OcrEngine = MlKitOfflineOcrEngine()
 ) {
-    private val vaultDir: File by lazy {
-        File(context.filesDir, "vault").apply { mkdirs() }
-    }
     private val encryptedStorage = EncryptedDocumentStorage(context)
 
     suspend fun importFromUri(
@@ -147,7 +144,7 @@ class DocumentIngestionService(
         providerSource: String = "Android SAF"
     ): Result<IngestionResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val (fileName, reportedSize) = queryDisplayNameAndSize(uri)
+            val (fileName, _) = queryDisplayNameAndSize(uri)
             val ext = fileName.substringAfterLast('.', "").lowercase()
             val declaredMime = context.contentResolver.getType(uri) ?: inferMime(ext)
             val docId = IdGenerator.newId()
@@ -207,7 +204,7 @@ class DocumentIngestionService(
                     fileName = fileName,
                     mimeType = verifiedMime,
                     extension = ext,
-                    sizeBytes = actualSize.takeIf { it > 0L } ?: reportedSize,
+                    sizeBytes = actualSize,
                     sha256Hash = sha256,
                     versionNumber = versionNo,
                     providerSource = providerSource,
