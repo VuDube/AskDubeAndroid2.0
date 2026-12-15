@@ -7,6 +7,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.database.MatterEntity
+import com.askdube.core.documents.EncryptedDocumentStorage
+import com.askdube.core.security.KeystoreCryptoManager
 import com.askdube.core.security.VaultDatabaseSecurity
 import kotlinx.coroutines.runBlocking
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
@@ -16,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.Base64
@@ -120,6 +123,40 @@ class VaultDatabaseSecurityInstrumentedTest {
         }
         assertFalse(VaultDatabaseSecurity.isEncryptedDatabaseForTest(corruptedFile, passphrase))
         corruptedFile.delete()
+    }
+
+    @Test
+    fun encryptsDocumentOriginalsAndAuthenticatesTemporaryDecryption() = runBlocking {
+        val status = KeystoreCryptoManager.ensureMasterKey()
+        assertTrue("Android Keystore master key must be available for vault objects.", status.keystoreAvailable && status.masterKeyExists)
+
+        val storage = EncryptedDocumentStorage(context)
+        val documentId = "document-encryption-test"
+        val encryptedFile = storage.encryptedObjectFile(documentId)
+        val plaintext = "Confidential South African legal document — must never remain in the persistent vault.".toByteArray(Charsets.UTF_8)
+        val expectedHash = KeystoreCryptoManager.sha256(plaintext)
+        var temporaryFile: File? = null
+
+        try {
+            ByteArrayInputStream(plaintext).use { input ->
+                storage.encryptStream(input, encryptedFile)
+            }
+            assertTrue(encryptedFile.isFile)
+            assertFalse(
+                "Persistent AKD1 object must not contain the original plaintext.",
+                String(encryptedFile.readBytes(), Charsets.ISO_8859_1).contains(String(plaintext, Charsets.UTF_8))
+            )
+            assertTrue(storage.verifyPlaintextSha256(encryptedFile, expectedHash))
+
+            temporaryFile = storage.decryptToTemporaryFile(encryptedFile, "txt")
+            assertTrue(temporaryFile!!.isFile)
+            assertTrue(temporaryFile!!.readBytes().contentEquals(plaintext))
+        } finally {
+            temporaryFile?.delete()
+            encryptedFile.delete()
+            storage.cleanupStagingFiles()
+            plaintext.fill(0)
+        }
     }
 
     private fun createPlaintextRoomDatabase(databaseName: String, matterId: String): AskDubeDatabase {
