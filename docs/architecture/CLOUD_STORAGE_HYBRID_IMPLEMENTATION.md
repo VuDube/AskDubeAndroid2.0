@@ -131,7 +131,8 @@ The provider-neutral contracts and SAF encrypted-object adapter are the first co
 ## 10. Release checklist
 
 - [ ] Portable vault-key recovery design and implementation reviewed.
-- [ ] Existing plaintext local ingestion path encrypted and migrated safely.
+- [x] New document-import and pasted-text paths write authenticated AKD1 originals; encrypted integrity verification and temporary decrypted PDF preview are implemented.
+- [ ] Existing plaintext-file migration, interruption/recovery behaviour, cache cleanup and encrypted import round-trip pass Android instrumentation and Redmi 15C device acceptance.
 - [ ] SAF adapter unit/instrumentation tests pass on installed cloud providers.
 - [ ] Google Drive real-account test matrix passes.
 - [ ] OneDrive personal and work/school test matrices pass.
