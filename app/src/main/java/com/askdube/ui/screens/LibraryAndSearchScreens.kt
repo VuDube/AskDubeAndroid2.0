@@ -55,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +76,7 @@ import com.askdube.core.database.CloudProviderEntity
 import com.askdube.core.database.ConfidentialityClass
 import com.askdube.core.database.ConversationEntity
 import com.askdube.core.database.DocumentEntity
+import com.askdube.core.documents.EncryptedDocumentStorage
 import com.askdube.core.database.DocumentState
 import com.askdube.core.database.DocumentVersionEntity
 import com.askdube.core.database.DraftEntity
@@ -584,14 +587,52 @@ private fun DocumentDetailBody(
 
 @Composable
 private fun PdfPagePreviewSection(localPath: String) {
+    val context = LocalContext.current
+    var readablePath by remember(localPath) { mutableStateOf<String?>(null) }
+    var previewError by remember(localPath) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(localPath) {
+        readablePath = null
+        previewError = null
+        val source = File(localPath)
+        if (!source.isFile) {
+            previewError = "The local PDF file is unavailable."
+        } else if (source.extension.equals("akd1", ignoreCase = true)) {
+            runCatching {
+                EncryptedDocumentStorage(context).decryptToTemporaryFile(source, "pdf")
+            }.onSuccess { temporary ->
+                readablePath = temporary.absolutePath
+            }.onFailure { error ->
+                previewError = "Encrypted PDF could not be authenticated or opened: ${error.message ?: "unknown error"}"
+            }
+        } else {
+            // Compatibility path for legacy records while the startup migration is finalised.
+            readablePath = source.absolutePath
+        }
+    }
+
+    DisposableEffect(localPath, readablePath) {
+        onDispose {
+            readablePath
+                ?.takeIf { it != localPath }
+                ?.let { path -> File(path).delete() }
+        }
+    }
+
+    val resolvedPath = readablePath
+    if (resolvedPath == null) {
+        Text(previewError ?: "Preparing encrypted PDF preview…", style = MaterialTheme.typography.bodySmall)
+        return
+    }
+
     var pageIndex by remember(localPath) { mutableIntStateOf(0) }
     var totalPages by remember(localPath) { mutableIntStateOf(0) }
     var bitmap by remember(localPath) { mutableStateOf<Bitmap?>(null) }
 
-    DisposableEffect(localPath, pageIndex) {
+    DisposableEffect(resolvedPath, pageIndex) {
         var bmp: Bitmap? = null
         runCatching {
-            val f = File(localPath)
+            val f = File(resolvedPath)
             if (f.exists()) {
                 ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                     PdfRenderer(pfd).use { renderer ->
