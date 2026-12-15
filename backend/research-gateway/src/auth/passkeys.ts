@@ -77,29 +77,14 @@ export async function handlePasskeyEndpoint(
   }
 
   if (pathname === "/v1/auth/passkeys/register/verify" || pathname === "/v1/auth/passkeys/login/verify") {
-    const credentialJson = body.credentialJson;
-    if (typeof credentialJson !== "string" || credentialJson.length < 16 || credentialJson.length > 32_768) {
-      return { status: 400, payload: { ok: false, error: "Invalid WebAuthn credential assertion payload." } };
-    }
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(credentialJson) as Record<string, unknown>;
-    } catch {
-      return { status: 400, payload: { ok: false, error: "Malformed WebAuthn credential JSON." } };
-    }
-    const credentialId = String(parsed.id ?? "");
-    const responseObj = parsed.response as Record<string, unknown> | undefined;
-    if (!credentialId || !responseObj || typeof responseObj.clientDataJSON !== "string") {
-      return { status: 400, payload: { ok: false, error: "Missing required WebAuthn response fields (id/clientDataJSON)." } };
-    }
+    // Fail closed until a durable WebAuthn relying-party implementation is deployed.
+    // Parsing a credential response is not proof of ownership or authentication.
     return {
-      status: 200,
+      status: 501,
       payload: {
-        ok: true,
+        ok: false,
         verified: false,
-        credentialId,
-        rpId,
-        note: "Assertion structure validated; bind durable challenge store + COSE signature check in Cloudflare KV/D1 before production multi-user login.",
+        error: "Passkey verification is not enabled: durable single-use challenge storage, credential persistence, origin/RP-ID validation and cryptographic signature verification are not deployed.",
       },
     };
   }
