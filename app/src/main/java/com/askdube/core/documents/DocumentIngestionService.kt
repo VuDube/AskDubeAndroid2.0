@@ -27,6 +27,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -136,6 +137,7 @@ class DocumentIngestionService(
     private val vaultDir: File by lazy {
         File(context.filesDir, "vault").apply { mkdirs() }
     }
+    private val encryptedStorage = EncryptedDocumentStorage(context)
 
     suspend fun importFromUri(
         uri: Uri,
@@ -149,105 +151,125 @@ class DocumentIngestionService(
             val ext = fileName.substringAfterLast('.', "").lowercase()
             val declaredMime = context.contentResolver.getType(uri) ?: inferMime(ext)
             val docId = IdGenerator.newId()
-            val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val destFile = File(vaultDir, "${docId}_$safeName")
+            val encryptedFile = encryptedStorage.encryptedObjectFile(docId)
+            var plaintextStage: File? = null
+            var documentRowSaved = false
 
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output, bufferSize = 16 * 1024)
+            try {
+                val actualSize = context.contentResolver.openInputStream(uri)?.use { input ->
+                    encryptedStorage.encryptStream(input, encryptedFile)
+                } ?: error("Unable to open selected document stream.")
+                require(actualSize > 0L) { "The selected document is empty." }
+
+                // Decrypt only into app-private cache for parsing/OCR. The persistent vault stores AKD1.
+                plaintextStage = encryptedStorage.decryptToTemporaryFile(encryptedFile, ext)
+                val plaintextFile = requireNotNull(plaintextStage)
+                val sha256 = plaintextFile.inputStream().use { KeystoreCryptoManager.sha256Stream(it) }
+                val duplicate = documentDao.findByHash(sha256)
+                val verifiedMime = verifyMagicMime(plaintextFile, ext, declaredMime)
+                val extraction = extractTextWithOcr(plaintextFile, ext, verifiedMime)
+                val now = DateTimeUtils.nowMillis()
+
+                val state = when {
+                    extraction.supportLevel == FormatSupportLevel.UNSUPPORTED_LEGACY_BINARY ->
+                        DocumentState.FAILED.name
+                    extraction.supportLevel == FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED ||
+                        (extraction.warning != null && extraction.text.isBlank() && (ext == "pdf" || isImageExt(ext))) ->
+                        DocumentState.OCR_REQUIRED.name
+                    extraction.warning != null && extraction.text.isBlank() ->
+                        DocumentState.FAILED.name
+                    pinOffline -> DocumentState.PINNED_OFFLINE.name
+                    else -> DocumentState.INDEXED.name
                 }
-            } ?: error("Unable to open selected document stream.")
 
-            val actualSize = destFile.length().takeIf { it > 0L } ?: reportedSize
-            val sha256 = destFile.inputStream().use { KeystoreCryptoManager.sha256Stream(it) }
-            val duplicate = documentDao.findByHash(sha256)
-            val verifiedMime = verifyMagicMime(destFile, ext, declaredMime)
+                val chunks = if (extraction.text.isNotBlank()) {
+                    chunkText(
+                        documentId = docId,
+                        documentTitle = fileName,
+                        matterId = matterId,
+                        text = extraction.text,
+                        sha256Hash = sha256,
+                        ocrDerived = extraction.ocrDerived,
+                        createdAt = now
+                    )
+                } else emptyList()
 
-            val extraction = extractTextWithOcr(destFile, ext, verifiedMime)
-            val now = DateTimeUtils.nowMillis()
+                check(plaintextFile.delete() || !plaintextFile.exists()) {
+                    "Could not remove the temporary plaintext import after processing."
+                }
+                plaintextStage = null
 
-            val state = when {
-                extraction.supportLevel == FormatSupportLevel.UNSUPPORTED_LEGACY_BINARY ->
-                    DocumentState.FAILED.name
-                extraction.supportLevel == FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED ||
-                    (extraction.warning != null && extraction.text.isBlank() && (ext == "pdf" || isImageExt(ext))) ->
-                    DocumentState.OCR_REQUIRED.name
-                extraction.warning != null && extraction.text.isBlank() ->
-                    DocumentState.FAILED.name
-                pinOffline -> DocumentState.PINNED_OFFLINE.name
-                else -> DocumentState.INDEXED.name
-            }
-
-            val chunks = if (extraction.text.isNotBlank()) {
-                chunkText(
-                    documentId = docId,
-                    documentTitle = fileName,
+                val versionNo = if (duplicate != null && duplicate.matterId == matterId) duplicate.versionNumber + 1 else 1
+                val entity = DocumentEntity(
+                    id = docId,
                     matterId = matterId,
-                    text = extraction.text,
+                    title = fileName.substringBeforeLast('.').ifBlank { fileName },
+                    fileName = fileName,
+                    mimeType = verifiedMime,
+                    extension = ext,
+                    sizeBytes = actualSize.takeIf { it > 0L } ?: reportedSize,
                     sha256Hash = sha256,
-                    ocrDerived = extraction.ocrDerived,
-                    createdAt = now
-                )
-            } else emptyList()
-
-            val versionNo = if (duplicate != null && duplicate.matterId == matterId) duplicate.versionNumber + 1 else 1
-            val entity = DocumentEntity(
-                id = docId,
-                matterId = matterId,
-                title = fileName.substringBeforeLast('.').ifBlank { fileName },
-                fileName = fileName,
-                mimeType = verifiedMime,
-                extension = ext,
-                sizeBytes = actualSize,
-                sha256Hash = sha256,
-                versionNumber = versionNo,
-                providerSource = providerSource,
-                localFilePath = destFile.absolutePath,
-                sourceUri = uri.toString(),
-                confidentiality = confidentiality.name,
-                state = state,
-                pinnedOffline = pinOffline,
-                parserUsed = extraction.parserName,
-                pageCount = extraction.pageCount,
-                chunkCount = chunks.size,
-                extractedPreview = extraction.text.take(800),
-                extractionWarning = extraction.warning,
-                ocrDerived = extraction.ocrDerived,
-                createdAt = now,
-                updatedAt = now
-            )
-
-            documentDao.upsertDocument(entity)
-            documentDao.upsertDocumentVersion(
-                DocumentVersionEntity(
-                    id = IdGenerator.newId(),
-                    documentId = docId,
-                    matterId = matterId,
                     versionNumber = versionNo,
-                    sha256Hash = sha256,
-                    sizeBytes = actualSize,
                     providerSource = providerSource,
-                    note = if (duplicate != null) "Imported matching digest v$versionNo" else "Initial import",
-                    createdAt = now
+                    localFilePath = encryptedFile.absolutePath,
+                    sourceUri = uri.toString(),
+                    confidentiality = confidentiality.name,
+                    state = state,
+                    pinnedOffline = pinOffline,
+                    parserUsed = extraction.parserName,
+                    pageCount = extraction.pageCount,
+                    chunkCount = chunks.size,
+                    extractedPreview = extraction.text.take(800),
+                    extractionWarning = extraction.warning,
+                    ocrDerived = extraction.ocrDerived,
+                    createdAt = now,
+                    updatedAt = now
                 )
-            )
-            if (chunks.isNotEmpty()) {
-                documentDao.insertChunks(chunks)
+
+                documentDao.upsertDocument(entity)
+                documentRowSaved = true
+                documentDao.upsertDocumentVersion(
+                    DocumentVersionEntity(
+                        id = IdGenerator.newId(),
+                        documentId = docId,
+                        matterId = matterId,
+                        versionNumber = versionNo,
+                        sha256Hash = sha256,
+                        sizeBytes = actualSize,
+                        providerSource = providerSource,
+                        note = if (duplicate != null) "Imported matching digest v$versionNo" else "Initial import",
+                        createdAt = now
+                    )
+                )
+                if (chunks.isNotEmpty()) {
+                    documentDao.insertChunks(chunks)
+                }
+                auditDao.insertAuditEvent(
+                    AuditEventEntity(
+                        id = IdGenerator.newId(),
+                        matterId = matterId,
+                        eventType = "DOCUMENT_IMPORTED",
+                        description = "Imported $fileName (${chunks.size} indexed chunks, SHA-256 ${sha256.take(12)}, parser=${extraction.parserName})",
+                        createdAt = now
+                    )
+                )
+                IngestionResult(
+                    document = entity,
+                    isDuplicate = duplicate != null,
+                    chunkCount = chunks.size
+                )
+            } catch (failure: Throwable) {
+                if (!documentRowSaved) {
+                    encryptedFile.delete()
+                }
+                throw failure
+            } finally {
+                plaintextStage?.let { stage ->
+                    if (stage.exists() && !stage.delete()) {
+                        // Startup cleanup also removes abandoned decrypted staging files.
+                    }
+                }
             }
-            auditDao.insertAuditEvent(
-                AuditEventEntity(
-                    id = IdGenerator.newId(),
-                    matterId = matterId,
-                    eventType = "DOCUMENT_IMPORTED",
-                    description = "Imported $fileName (${chunks.size} indexed chunks, SHA-256 ${sha256.take(12)}, parser=${extraction.parserName})",
-                    createdAt = now
-                )
-            )
-            IngestionResult(
-                document = entity,
-                isDuplicate = duplicate != null,
-                chunkCount = chunks.size
-            )
         }
     }
 
@@ -265,79 +287,91 @@ class DocumentIngestionService(
 
             val docId = IdGenerator.newId()
             val fileName = "${cleanTitle.replace(Regex("[^A-Za-z0-9._-]"), "_")}.txt"
-            val destFile = File(vaultDir, "${docId}_$fileName")
-            destFile.writeText(cleanBody, Charsets.UTF_8)
+            val plaintextBytes = cleanBody.toByteArray(Charsets.UTF_8)
+            val sha256 = KeystoreCryptoManager.sha256(plaintextBytes)
+            val encryptedFile = encryptedStorage.encryptedObjectFile(docId)
+            var documentRowSaved = false
 
-            val sha256 = KeystoreCryptoManager.sha256(cleanBody.toByteArray(Charsets.UTF_8))
-            val now = DateTimeUtils.nowMillis()
-            val chunks = chunkText(
-                documentId = docId,
-                documentTitle = cleanTitle,
-                matterId = matterId,
-                text = cleanBody,
-                sha256Hash = sha256,
-                ocrDerived = false,
-                createdAt = now
-            )
-
-            val entity = DocumentEntity(
-                id = docId,
-                matterId = matterId,
-                title = cleanTitle,
-                fileName = fileName,
-                mimeType = "text/plain",
-                extension = "txt",
-                sizeBytes = destFile.length(),
-                sha256Hash = sha256,
-                versionNumber = 1,
-                providerSource = "Direct Text Entry",
-                localFilePath = destFile.absolutePath,
-                sourceUri = "",
-                confidentiality = confidentiality.name,
-                state = if (pinOffline) DocumentState.PINNED_OFFLINE.name else DocumentState.INDEXED.name,
-                pinnedOffline = pinOffline,
-                parserUsed = "UTF-8 Text Parser v2",
-                pageCount = 1,
-                chunkCount = chunks.size,
-                extractedPreview = cleanBody.take(800),
-                extractionWarning = null,
-                ocrDerived = false,
-                createdAt = now,
-                updatedAt = now
-            )
-
-            documentDao.upsertDocument(entity)
-            documentDao.upsertDocumentVersion(
-                DocumentVersionEntity(
-                    id = IdGenerator.newId(),
+            try {
+                ByteArrayInputStream(plaintextBytes).use { input ->
+                    encryptedStorage.encryptStream(input, encryptedFile)
+                }
+                check(encryptedStorage.verifyPlaintextSha256(encryptedFile, sha256)) {
+                    "Encrypted text source failed its SHA-256 verification."
+                }
+                val sizeBytes = plaintextBytes.size.toLong()
+                val now = DateTimeUtils.nowMillis()
+                val chunks = chunkText(
                     documentId = docId,
+                    documentTitle = cleanTitle,
                     matterId = matterId,
-                    versionNumber = 1,
+                    text = cleanBody,
                     sha256Hash = sha256,
-                    sizeBytes = destFile.length(),
-                    providerSource = "Direct Text Entry",
-                    note = "Direct text entry",
+                    ocrDerived = false,
                     createdAt = now
                 )
-            )
-            documentDao.insertChunks(chunks)
-            auditDao.insertAuditEvent(
-                AuditEventEntity(
-                    id = IdGenerator.newId(),
+
+                val entity = DocumentEntity(
+                    id = docId,
                     matterId = matterId,
-                    eventType = "TEXT_IMPORTED",
-                    description = "Added text source '$cleanTitle' (${chunks.size} chunks)",
-                    createdAt = now
+                    title = cleanTitle,
+                    fileName = fileName,
+                    mimeType = "text/plain",
+                    extension = "txt",
+                    sizeBytes = sizeBytes,
+                    sha256Hash = sha256,
+                    versionNumber = 1,
+                    providerSource = "Direct Text Entry",
+                    localFilePath = encryptedFile.absolutePath,
+                    sourceUri = "",
+                    confidentiality = confidentiality.name,
+                    state = if (pinOffline) DocumentState.PINNED_OFFLINE.name else DocumentState.INDEXED.name,
+                    pinnedOffline = pinOffline,
+                    parserUsed = "UTF-8 Text Parser v2",
+                    pageCount = 1,
+                    chunkCount = chunks.size,
+                    extractedPreview = cleanBody.take(800),
+                    extractionWarning = null,
+                    ocrDerived = false,
+                    createdAt = now,
+                    updatedAt = now
                 )
-            )
-            IngestionResult(document = entity, isDuplicate = false, chunkCount = chunks.size)
+
+                documentDao.upsertDocument(entity)
+                documentRowSaved = true
+                documentDao.upsertDocumentVersion(
+                    DocumentVersionEntity(
+                        id = IdGenerator.newId(),
+                        documentId = docId,
+                        matterId = matterId,
+                        versionNumber = 1,
+                        sha256Hash = sha256,
+                        sizeBytes = sizeBytes,
+                        providerSource = "Direct Text Entry",
+                        note = "Direct text entry",
+                        createdAt = now
+                    )
+                )
+                documentDao.insertChunks(chunks)
+                auditDao.insertAuditEvent(
+                    AuditEventEntity(
+                        id = IdGenerator.newId(),
+                        matterId = matterId,
+                        eventType = "TEXT_IMPORTED",
+                        description = "Added text source '$cleanTitle' (${chunks.size} chunks)",
+                        createdAt = now
+                    )
+                )
+                IngestionResult(document = entity, isDuplicate = false, chunkCount = chunks.size)
+            } catch (failure: Throwable) {
+                if (!documentRowSaved) encryptedFile.delete()
+                throw failure
+            } finally {
+                plaintextBytes.fill(0)
+            }
         }
     }
 
-    /**
-     * Allows practitioner to manually transcribe or correct OCR-required / scanned document text
-     * while preserving explicit OCR-derived provenance.
-     */
     suspend fun savePractitionerTranscription(
         document: DocumentEntity,
         transcribedText: String
@@ -384,7 +418,25 @@ class DocumentIngestionService(
         if (!file.exists()) {
             return@withContext false to "Local cached file missing; cannot verify SHA-256."
         }
-        val actualHash = file.inputStream().use { KeystoreCryptoManager.sha256Stream(it) }
+        val actualHash = runCatching {
+            if (file.extension.equals("akd1", ignoreCase = true)) {
+                encryptedStorage.plaintextSha256(file)
+            } else {
+                file.inputStream().use { KeystoreCryptoManager.sha256Stream(it) }
+            }
+        }.getOrElse { error ->
+            val msg = "Integrity verification failed: ${error.message ?: "encrypted file could not be authenticated"}"
+            auditDao.insertAuditEvent(
+                AuditEventEntity(
+                    id = IdGenerator.newId(),
+                    matterId = document.matterId,
+                    eventType = "INTEGRITY_FAILED",
+                    description = "${document.fileName}: $msg",
+                    createdAt = DateTimeUtils.nowMillis()
+                )
+            )
+            return@withContext false to msg
+        }
         val matches = actualHash.equals(document.sha256Hash, ignoreCase = true)
         val msg = if (matches) {
             "SHA-256 verified (${actualHash.take(16)}...)"
