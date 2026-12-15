@@ -6,7 +6,9 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.askdube.core.database.AskDubeDatabase
+import com.askdube.core.database.ConfidentialityClass
 import com.askdube.core.database.MatterEntity
+import com.askdube.core.documents.DocumentIngestionService
 import com.askdube.core.documents.EncryptedDocumentStorage
 import com.askdube.core.security.KeystoreCryptoManager
 import com.askdube.core.security.VaultDatabaseSecurity
@@ -156,6 +158,46 @@ class VaultDatabaseSecurityInstrumentedTest {
             encryptedFile.delete()
             storage.cleanupStagingFiles()
             plaintext.fill(0)
+        }
+    }
+
+    @Test
+    fun pastedTextImportPersistsOnlyEncryptedOriginalAndVerifiesHash() = runBlocking {
+        val keystore = KeystoreCryptoManager.ensureMasterKey()
+        assertTrue(keystore.keystoreAvailable && keystore.masterKeyExists)
+
+        val database = Room.inMemoryDatabaseBuilder(context, AskDubeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        var original: File? = null
+        try {
+            val service = DocumentIngestionService(
+                context,
+                database.documentDao(),
+                database.draftingAndResearchDao()
+            )
+            val imported = service.importPastedText(
+                title = "Confidential import test",
+                rawText = "Privileged legal text that must be encrypted before it is persisted.",
+                matterId = null,
+                confidentiality = ConfidentialityClass.PRIVILEGED,
+                pinOffline = true
+            ).getOrThrow()
+
+            original = File(imported.document.localFilePath)
+            assertTrue(original!!.isFile)
+            assertTrue(original!!.name.endsWith(".akd1", ignoreCase = true))
+            assertTrue(
+                String(original!!.readBytes(), Charsets.ISO_8859_1)
+                    .contains("Privileged legal text that must be encrypted before it is persisted.")
+                    .not()
+            )
+            val verified = service.verifyIntegrity(imported.document)
+            assertTrue(verified.second, verified.first)
+            assertTrue(EncryptedDocumentStorage(context).verifyPlaintextSha256(original!!, imported.document.sha256Hash))
+        } finally {
+            original?.delete()
+            database.close()
         }
     }
 
