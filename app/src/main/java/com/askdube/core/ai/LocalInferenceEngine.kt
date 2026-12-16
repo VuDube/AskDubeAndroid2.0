@@ -41,15 +41,17 @@ enum class ModelLifecycleState {
 
 data class ModelDescriptor(
     val modelId: String = "Qwen3-0.6B",
-    val pinnedRevision: String = "Cactus-Compute/Qwen3-0.6B-Q4 (pinned manifest pending release digest)",
+    val pinnedRevision: String = "UNRESOLVED — exact Cactus-compatible model revision not pinned",
     val runtimeName: String = "Cactus Compute Android SDK (ARM64 JNI)",
-    val quantisation: String = "Q4_0 / Cactus Quantised (ARM64)",
-    val approxSizeBytes: Long = 450_000_000L,
+    val quantisation: String = "UNVERIFIED — final Cactus model quantisation pending",
+    val approxSizeBytes: Long = 0L,
     val minRamBytes: Long = 1_200_000_000L,
     val contextWindowTokens: Int = 2048,
-    val licence: String = "Apache-2.0 (Qwen3-0.6B)",
-    val artifactFileName: String = "qwen3-0.6b-q4.cactus",
-    val defaultSourceUrl: String = "https://huggingface.co/Cactus-Compute/Qwen3-0.6B-Instruct-GGUF/resolve/main/qwen3-0.6b-q4_k_m.gguf"
+    val licence: String = "Apache-2.0 (model family; exact artifact licence review pending)",
+    val artifactFileName: String = "qwen3-0.6b-cactus.model",
+    val defaultSourceUrl: String = "",
+    val expectedSha256: String? = null,
+    val artifactValidated: Boolean = false
 )
 
 data class InferenceStatusSnapshot(
@@ -149,7 +151,7 @@ class LocalInferenceManager(
             ModelLifecycleState.DOWNLOAD_PAUSED ->
                 "Download paused at ${DateTimeUtils.formatBytes(partFile.length())}. Tap Resume to continue."
             else ->
-                "Qwen3-0.6B artifact is not installed. FTS4 retrieval, forensic scanners, and SA drafting remain active offline."
+                "Qwen3-0.6B is not installed. Download is deliberately disabled until a Cactus-compatible ARM64 artifact, exact revision, licence, size and SHA-256 digest are validated. FTS4 retrieval and deterministic legal workflows remain available offline."
         }
 
         return InferenceStatusSnapshot(
@@ -165,9 +167,20 @@ class LocalInferenceManager(
         )
     }
 
-    suspend fun downloadModel(sourceUrl: String = descriptor.defaultSourceUrl, expectedSha256: String? = null): Result<Unit> =
-        withContext(Dispatchers.IO) {
+    suspend fun downloadModel(
+        sourceUrl: String = descriptor.defaultSourceUrl,
+        expectedSha256: String? = descriptor.expectedSha256
+    ): Result<Unit> = withContext(Dispatchers.IO) {
             runCatching {
+                require(descriptor.artifactValidated) {
+                    "Model download is disabled until the exact Cactus-compatible Qwen3 artifact, revision, licence and ARM64 runtime compatibility have been verified."
+                }
+                require(sourceUrl.isNotBlank() && sourceUrl == descriptor.defaultSourceUrl) {
+                    "Only the pinned model artifact source may be downloaded."
+                }
+                require(!expectedSha256.isNullOrBlank() && expectedSha256.matches(Regex("(?i)^[a-f0-9]{64}$"))) {
+                    "A pinned 64-character SHA-256 digest is mandatory before model download."
+                }
                 val telemetry = DeviceTelemetry.inspect(context)
                 require(telemetry.isArm64Supported) {
                     "ARM64 CPU required for Cactus Qwen3-0.6B inference."
