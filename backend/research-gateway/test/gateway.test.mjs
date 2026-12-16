@@ -41,9 +41,7 @@ test("research routes fail closed until the gateway is explicitly enabled", asyn
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: "section 174 discharge" }),
     }),
-    { RESEARCH_GATEWAY_ENABLED: "true" },
-    fetch,
-    allowTestResearch
+    { RESEARCH_GATEWAY_ENABLED: "true" }
   );
   assert.equal(unauthenticated.status, 401);
 });
