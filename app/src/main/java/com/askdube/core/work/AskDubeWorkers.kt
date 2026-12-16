@@ -17,6 +17,7 @@ import com.askdube.core.common.IdGenerator
 import com.askdube.core.database.ConfidentialityClass
 import com.askdube.core.database.SyncJobEntity
 import com.askdube.core.database.SyncJobStatus
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -63,6 +64,12 @@ class DocumentIngestionWorker(
         val finishTime = DateTimeUtils.nowMillis()
         return result.fold(
             onSuccess = { ingested ->
+                runCatching {
+                    applicationContext.contentResolver.releasePersistableUriPermission(
+                        Uri.parse(uriString),
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
                 dao.upsertSyncJob(
                     SyncJobEntity(
                         id = jobId,
@@ -111,7 +118,7 @@ class DocumentIngestionWorker(
             matterId: String?,
             confidentiality: ConfidentialityClass,
             pinOffline: Boolean
-        ): String {
+        ): UUID {
             val jobId = IdGenerator.newId()
             val data = Data.Builder()
                 .putString(KEY_URI, uri.toString())
@@ -124,7 +131,7 @@ class DocumentIngestionWorker(
                 .setInputData(data)
                 .build()
             WorkManager.getInstance(context).enqueue(req)
-            return jobId
+            return req.id
         }
     }
 }
