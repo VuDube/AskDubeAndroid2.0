@@ -547,7 +547,13 @@ fun ModelManagementScreen(
                         Text("Pinned Artifact: ${inferenceStatus.descriptor.pinnedRevision}", style = MaterialTheme.typography.bodySmall)
                         Text("Quantisation: ${inferenceStatus.descriptor.quantisation}")
                         Text("Context Window: ${inferenceStatus.descriptor.contextWindowTokens} tokens")
-                        Text("Approx Artifact Size: ${DateTimeUtils.formatBytes(inferenceStatus.descriptor.approxSizeBytes)}")
+                        Text(
+                            "Artifact Size: " + inferenceStatus.descriptor.approxSizeBytes
+                                .takeIf { it > 0L }
+                                ?.let(DateTimeUtils::formatBytes)
+                                .orEmpty()
+                                .ifBlank { "Pending artifact validation" }
+                        )
                         Text("Licence: ${inferenceStatus.descriptor.licence}")
                         Text("Cactus JNI Library Bundled: ${if (inferenceStatus.cactusNativeLoaded) "Yes (libcactus.so loaded)" else "Not bundled in APK"}", style = MaterialTheme.typography.bodySmall)
                         inferenceStatus.artifactSha256?.let { sha ->
@@ -574,8 +580,11 @@ fun ModelManagementScreen(
                             SecondaryOutlinedButton("Pause Download", onPauseDownload, Modifier.weight(1f))
                         } else if (!inferenceStatus.artifactPresentOnDisk) {
                             PrimaryNavyButton(
-                                text = if (inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOAD_PAUSED) "Resume Download" else "Download Q4 Bundle",
+                                text = if (inferenceStatus.lifecycleState == ModelLifecycleState.DOWNLOAD_PAUSED) "Resume Download" else "Download unavailable",
                                 icon = Icons.Default.Download,
+                                enabled = inferenceStatus.descriptor.artifactValidated &&
+                                    inferenceStatus.descriptor.defaultSourceUrl.isNotBlank() &&
+                                    !inferenceStatus.descriptor.expectedSha256.isNullOrBlank(),
                                 onClick = onDownloadModel,
                                 modifier = Modifier.weight(1f)
                             )
