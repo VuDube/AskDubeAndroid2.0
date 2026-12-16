@@ -22,6 +22,40 @@ const DEFAULT_ALLOWED_HOSTS =
 
 const ipBuckets = new Map<string, number[]>();
 
+class UpstreamBodyTooLargeError extends Error {
+  constructor() {
+    super("Upstream response exceeded the configured byte limit.");
+    this.name = "UpstreamBodyTooLargeError";
+  }
+}
+
+async function readUtf8BodyLimited(response: Response, maxBytes: number): Promise<string> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new Error("Invalid upstream response size limit.");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let receivedBytes = 0;
+  let output = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      receivedBytes += value.byteLength;
+      if (receivedBytes > maxBytes) {
+        await reader.cancel("Upstream response size limit exceeded.");
+        throw new UpstreamBodyTooLargeError();
+      }
+      output += decoder.decode(value, { stream: true });
+    }
+    output += decoder.decode();
+    return output;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function checkRateLimit(clientIp: string, maxPerMin: number, nowMs = Date.now()): boolean {
   const windowStart = nowMs - 60_000;
   const recent = (ipBuckets.get(clientIp) ?? []).filter((ts) => ts > windowStart);
@@ -372,13 +406,21 @@ export async function handleRequest(
     try {
       const upstream = await fetchFn(targetUrl, {
         method: "GET",
+        redirect: "manual",
         headers: { "User-Agent": "AskDube-Gateway/1.1" },
         signal: controller.signal,
       });
+      if (upstream.status >= 300 && upstream.status < 400) {
+        return jsonResponse(502, { ok: false, error: "Upstream redirects are not followed; submit the final allowlisted HTTPS source URL directly." });
+      }
       if (!upstream.ok) {
         return jsonResponse(502, { ok: false, error: `Upstream portal returned HTTP ${upstream.status}.` });
       }
-      const html = (await upstream.text()).slice(0, maxBytes);
+      const declaredLength = Number(upstream.headers.get("Content-Length") ?? 0);
+      if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+        return jsonResponse(502, { ok: false, error: "Upstream portal response exceeds the configured size limit." });
+      }
+      const html = await readUtf8BodyLimited(upstream, maxBytes);
       const parsed = stripHtmlToText(html);
       return jsonResponse(200, {
         ok: true,
@@ -388,8 +430,14 @@ export async function handleRequest(
         retrievedAtIso: new Date().toISOString(),
         warning: "Verify currentness, commencement, and subsequent appeals directly.",
       });
-    } catch {
-      return jsonResponse(504, { ok: false, error: "Upstream primary portal fetch timed out or failed." });
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return jsonResponse(504, { ok: false, error: "Upstream primary portal fetch timed out." });
+      }
+      if (error instanceof UpstreamBodyTooLargeError) {
+        return jsonResponse(502, { ok: false, error: "Upstream portal response exceeds the configured size limit." });
+      }
+      return jsonResponse(502, { ok: false, error: "Upstream primary portal fetch failed." });
     } finally {
       clearTimeout(timeout);
     }
