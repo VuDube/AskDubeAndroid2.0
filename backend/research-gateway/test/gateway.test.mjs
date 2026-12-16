@@ -227,7 +227,7 @@ test("Rate limiter enforces max requests per minute", async () => {
       headers: { "CF-Connecting-IP": "198.51.100.4", "Content-Type": "application/json" },
       body: JSON.stringify({ query: "prescription act" }),
     });
-  const env = { RATE_LIMIT_MAX_PER_MIN: "2" };
+  const env = { RESEARCH_GATEWAY_ENABLED: "true", RATE_LIMIT_MAX_PER_MIN: "2" };
   const r1 = await handleRequest(makeReq(), env, async () => new Response("ok", { status: 200 }));
   const r2 = await handleRequest(makeReq(), env, async () => new Response("ok", { status: 200 }));
   const r3 = await handleRequest(makeReq(), env, async () => new Response("ok", { status: 200 }));
