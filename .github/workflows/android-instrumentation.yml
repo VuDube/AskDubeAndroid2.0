@@ -46,6 +46,23 @@ jobs:
           disable-animations: true
           cores: 4
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-metrics -camera-back none
-          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
+          script: |
+            set +e
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
+            test_exit=$?
+            adb logcat -d > "$GITHUB_WORKSPACE/android-instrumentation-logcat.txt" 2>&1 || true
+            exit "$test_exit"
         env:
           ANDROID_I_WANT_MY_TCG: "yes"
+
+      - name: Upload Android instrumentation reports and logcat
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: askdube-android-instrumentation-${{ github.run_number }}
+          if-no-files-found: warn
+          path: |
+            android-instrumentation-logcat.txt
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/
+            app/build/test-results/
