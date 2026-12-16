@@ -96,7 +96,7 @@ class DocumentIngestionWorker(
                         matterId = matterId,
                         providerId = "local_saf_import",
                         operationType = "INGEST_DOCUMENT",
-                        status = if (retryable) SyncJobStatus.QUEUED.name else SyncJobStatus.FAILED.name,
+                        status = if (retryable) SyncJobStatus.RETRY_SCHEDULED.name else SyncJobStatus.FAILED.name,
                         errorDetail = if (retryable) {
                             "Temporary I/O failure; WorkManager retry scheduled (${runAttemptCount + 1}/5)."
                         } else {
