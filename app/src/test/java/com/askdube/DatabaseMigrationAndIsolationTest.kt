@@ -58,14 +58,14 @@ class DatabaseMigrationAndIsolationTest {
         db.documentDao().upsertDocument(
             DocumentEntity(
                 id = "doc_a", matterId = "matter_a", title = "Bail Statement", fileName = "bail.txt",
-                mimeType = "text/plain", extension = "txt", sizeBytes = 120, sha256Hash = "aaaa1111bbbb2222",
+                mimeType = "text/plain", extension = "txt", sizeBytes = 120, sha256Hash = "a".repeat(64),
                 createdAt = now, updatedAt = now
             )
         )
         db.documentDao().upsertDocument(
             DocumentEntity(
                 id = "doc_b", matterId = "matter_b", title = "Lease Contract", fileName = "lease.txt",
-                mimeType = "text/plain", extension = "txt", sizeBytes = 140, sha256Hash = "cccc3333dddd4444",
+                mimeType = "text/plain", extension = "txt", sizeBytes = 140, sha256Hash = "c".repeat(64),
                 createdAt = now, updatedAt = now
             )
         )
@@ -76,13 +76,13 @@ class DatabaseMigrationAndIsolationTest {
                     chunkId = "ch_a", documentId = "doc_a", documentTitle = "bail.txt", matterId = "matter_a",
                     chunkIndex = 0, pageNumber = 1, paragraphStart = 1, paragraphEnd = 1, headingPath = "Sec 1",
                     content = "Secret accused confession bail prescription facts alpha",
-                    sha256Hash = "aaaa1111bbbb2222", ocrDerived = false, createdAt = now
+                    sha256Hash = "a".repeat(64), ocrDerived = false, createdAt = now
                 ),
                 DocumentChunkEntity(
                     chunkId = "ch_b", documentId = "doc_b", documentTitle = "lease.txt", matterId = "matter_b",
                     chunkIndex = 0, pageNumber = 1, paragraphStart = 1, paragraphEnd = 1, headingPath = "Sec 1",
                     content = "Commercial rental deposit arrears prescription notice",
-                    sha256Hash = "cccc3333dddd4444", ocrDerived = false, createdAt = now
+                    sha256Hash = "c".repeat(64), ocrDerived = false, createdAt = now
                 )
             )
         )
