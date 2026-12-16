@@ -203,8 +203,17 @@ class VaultDatabaseSecurity private constructor(
 
         private fun exportPlaintextToEncrypted(source: File, destination: File, passphrase: String) {
             check(source.exists() && isPlainSqliteDatabase(source)) { "Plaintext SQLite source is missing or invalid." }
-            destination.parentFile?.mkdirs()
+            val destinationDirectory = destination.parentFile
+            check(destinationDirectory != null && (destinationDirectory.isDirectory || destinationDirectory.mkdirs())) {
+                "Unable to prepare the private SQLCipher migration directory."
+            }
             if (destination.exists()) check(destination.delete()) { "Unable to clear the temporary migration destination." }
+            // SQLCipher's Android VFS must be able to open the ATTACH target. Creating the
+            // empty file first makes directory/permission failures explicit before ATTACH,
+            // while SQLCipher still initializes and encrypts the database contents itself.
+            check(destination.createNewFile()) {
+                "Unable to create the private temporary SQLCipher migration file."
+            }
 
             val sourceDatabase = CipherSQLiteDatabase.openDatabase(
                 source.absolutePath,
