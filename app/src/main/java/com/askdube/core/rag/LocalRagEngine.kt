@@ -34,13 +34,17 @@ object CitationValidator {
     ): List<VerifiedCitation> {
         return candidates.map { candidate ->
             val chunk = documentDao.getChunkById(candidate.chunkId)
+            val hashPrefix = candidate.sha256Prefix.trim()
+            val quote = candidate.quoteExcerpt.trim().replace(Regex("\\s+"), " ")
+            val normalizedContent = chunk?.content?.replace(Regex("\\s+"), " ").orEmpty()
             val isValid = chunk != null &&
+                candidate.documentId.isNotBlank() &&
+                hashPrefix.matches(Regex("(?i)^[a-f0-9]{12,64}$")) &&
+                quote.length in 12..500 &&
                 chunk.documentId == candidate.documentId &&
-                chunk.sha256Hash.startsWith(candidate.sha256Prefix, ignoreCase = true) &&
-                chunk.content.replace(Regex("\\s+"), " ").contains(
-                    candidate.quoteExcerpt.take(80).replace(Regex("\\s+"), " "),
-                    ignoreCase = true
-                )
+                chunk.sha256Hash.matches(Regex("(?i)^[a-f0-9]{64}$")) &&
+                chunk.sha256Hash.startsWith(hashPrefix, ignoreCase = true) &&
+                normalizedContent.contains(quote, ignoreCase = true)
             candidate.copy(verifiedInLocalStore = isValid)
         }
     }
