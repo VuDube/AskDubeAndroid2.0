@@ -8,6 +8,8 @@ import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.DocumentEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.forensics.ForensicAuditEngine
+import com.askdube.core.rag.CitationValidator
+import com.askdube.core.rag.VerifiedCitation
 import com.askdube.core.security.KeystoreCryptoManager
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
@@ -108,6 +110,68 @@ class ForensicsAndCryptoTest {
 
         val admissions = db.forensicDao().observeAdmissionsDenials("m1").first()
         assertTrue(admissions.any { it.withoutPrejudiceFlag })
+    }
+
+    @Test
+    fun citationValidator_rejectsBlankExcerptAndWeakHashPrefix() = runBlocking {
+        val hash = "a".repeat(64)
+        val chunk = DocumentChunkEntity(
+            chunkId = "citation-chunk",
+            documentId = "citation-document",
+            documentTitle = "Verified source",
+            matterId = "citation-matter",
+            chunkIndex = 0,
+            pageNumber = 1,
+            paragraphStart = 1,
+            paragraphEnd = 1,
+            headingPath = "Section 1",
+            content = "The respondent must pay the outstanding amount by the agreed due date.",
+            sha256Hash = hash,
+            ocrDerived = false,
+            createdAt = 1L
+        )
+        db.documentDao().insertChunks(listOf(chunk))
+
+        val candidates = listOf(
+            VerifiedCitation(
+                chunkId = chunk.chunkId,
+                documentId = chunk.documentId,
+                documentTitle = chunk.documentTitle,
+                pageNumber = 1,
+                paragraphRange = "1-1",
+                quoteExcerpt = "",
+                sha256Prefix = hash.take(12),
+                ocrDerived = false,
+                verifiedInLocalStore = false
+            ),
+            VerifiedCitation(
+                chunkId = chunk.chunkId,
+                documentId = chunk.documentId,
+                documentTitle = chunk.documentTitle,
+                pageNumber = 1,
+                paragraphRange = "1-1",
+                quoteExcerpt = "The respondent must pay the outstanding amount by the agreed due date.",
+                sha256Prefix = "",
+                ocrDerived = false,
+                verifiedInLocalStore = false
+            ),
+            VerifiedCitation(
+                chunkId = chunk.chunkId,
+                documentId = chunk.documentId,
+                documentTitle = chunk.documentTitle,
+                pageNumber = 1,
+                paragraphRange = "1-1",
+                quoteExcerpt = "The respondent must pay the outstanding amount by the agreed due date.",
+                sha256Prefix = hash.take(12),
+                ocrDerived = false,
+                verifiedInLocalStore = false
+            )
+        )
+
+        val validated = CitationValidator.validateAgainstStore(candidates, db.documentDao())
+        assertFalse(validated[0].verifiedInLocalStore)
+        assertFalse(validated[1].verifiedInLocalStore)
+        assertTrue(validated[2].verifiedInLocalStore)
     }
 
     @Test
