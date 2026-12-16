@@ -50,13 +50,16 @@ jobs:
         run: sha256sum app/build/outputs/apk/debug/app-debug.apk > debug-apk.sha256
 
       - name: Upload Debug APK & Test Reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: askdube-debug-build-${{ github.run_number }}
+          if-no-files-found: warn
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             debug-apk.sha256
             app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
 
   cloudflare-gateway-verify:
@@ -72,4 +75,14 @@ jobs:
           node-version: '22.18'
 
       - name: Run Gateway unit & safety tests
-        run: node --experimental-strip-types --test backend/research-gateway/test/gateway.test.mjs
+        run: |
+          set -o pipefail
+          node --experimental-strip-types --test --test-reporter=tap backend/research-gateway/test/gateway.test.mjs | tee gateway-tests.tap
+
+      - name: Upload Gateway Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: askdube-gateway-tests-${{ github.run_number }}
+          if-no-files-found: warn
+          path: gateway-tests.tap
