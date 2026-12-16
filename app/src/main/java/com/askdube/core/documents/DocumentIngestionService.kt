@@ -7,8 +7,10 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import androidx.room.withTransaction
 import com.askdube.core.common.DateTimeUtils
 import com.askdube.core.common.IdGenerator
+import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.ConfidentialityClass
 import com.askdube.core.database.DocumentChunkEntity
@@ -29,7 +31,6 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 import kotlin.coroutines.resume
@@ -130,10 +131,11 @@ enum class FormatSupportLevel {
 
 class DocumentIngestionService(
     private val context: Context,
-    private val documentDao: DocumentDao,
-    private val auditDao: DraftingAndResearchDao,
+    private val database: AskDubeDatabase,
     private val ocrEngine: OcrEngine = MlKitOfflineOcrEngine()
 ) {
+    private val documentDao = database.documentDao()
+    private val auditDao = database.draftingAndResearchDao()
     private val encryptedStorage = EncryptedDocumentStorage(context)
 
     suspend fun importFromUri(
@@ -223,33 +225,33 @@ class DocumentIngestionService(
                     updatedAt = now
                 )
 
-                documentDao.upsertDocument(entity)
-                documentRowSaved = true
-                documentDao.upsertDocumentVersion(
-                    DocumentVersionEntity(
-                        id = IdGenerator.newId(),
-                        documentId = docId,
-                        matterId = matterId,
-                        versionNumber = versionNo,
-                        sha256Hash = sha256,
-                        sizeBytes = actualSize,
-                        providerSource = providerSource,
-                        note = if (duplicate != null) "Imported matching digest v$versionNo" else "Initial import",
-                        createdAt = now
+                database.withTransaction {
+                    documentDao.upsertDocument(entity)
+                    documentDao.upsertDocumentVersion(
+                        DocumentVersionEntity(
+                            id = IdGenerator.newId(),
+                            documentId = docId,
+                            matterId = matterId,
+                            versionNumber = versionNo,
+                            sha256Hash = sha256,
+                            sizeBytes = actualSize,
+                            providerSource = providerSource,
+                            note = if (duplicate != null) "Imported matching digest v$versionNo" else "Initial import",
+                            createdAt = now
+                        )
                     )
-                )
-                if (chunks.isNotEmpty()) {
-                    documentDao.insertChunks(chunks)
+                    if (chunks.isNotEmpty()) documentDao.insertChunks(chunks)
+                    auditDao.insertAuditEvent(
+                        AuditEventEntity(
+                            id = IdGenerator.newId(),
+                            matterId = matterId,
+                            eventType = "DOCUMENT_IMPORTED",
+                            description = "Imported $fileName (${chunks.size} indexed chunks, SHA-256 ${sha256.take(12)}, parser=${extraction.parserName})",
+                            createdAt = now
+                        )
+                    )
                 }
-                auditDao.insertAuditEvent(
-                    AuditEventEntity(
-                        id = IdGenerator.newId(),
-                        matterId = matterId,
-                        eventType = "DOCUMENT_IMPORTED",
-                        description = "Imported $fileName (${chunks.size} indexed chunks, SHA-256 ${sha256.take(12)}, parser=${extraction.parserName})",
-                        createdAt = now
-                    )
-                )
+                documentRowSaved = true
                 IngestionResult(
                     document = entity,
                     isDuplicate = duplicate != null,
@@ -334,31 +336,33 @@ class DocumentIngestionService(
                     updatedAt = now
                 )
 
-                documentDao.upsertDocument(entity)
+                database.withTransaction {
+                    documentDao.upsertDocument(entity)
+                    documentDao.upsertDocumentVersion(
+                        DocumentVersionEntity(
+                            id = IdGenerator.newId(),
+                            documentId = docId,
+                            matterId = matterId,
+                            versionNumber = 1,
+                            sha256Hash = sha256,
+                            sizeBytes = sizeBytes,
+                            providerSource = "Direct Text Entry",
+                            note = "Direct text entry",
+                            createdAt = now
+                        )
+                    )
+                    documentDao.insertChunks(chunks)
+                    auditDao.insertAuditEvent(
+                        AuditEventEntity(
+                            id = IdGenerator.newId(),
+                            matterId = matterId,
+                            eventType = "TEXT_IMPORTED",
+                            description = "Added text source '$cleanTitle' (${chunks.size} chunks)",
+                            createdAt = now
+                        )
+                    )
+                }
                 documentRowSaved = true
-                documentDao.upsertDocumentVersion(
-                    DocumentVersionEntity(
-                        id = IdGenerator.newId(),
-                        documentId = docId,
-                        matterId = matterId,
-                        versionNumber = 1,
-                        sha256Hash = sha256,
-                        sizeBytes = sizeBytes,
-                        providerSource = "Direct Text Entry",
-                        note = "Direct text entry",
-                        createdAt = now
-                    )
-                )
-                documentDao.insertChunks(chunks)
-                auditDao.insertAuditEvent(
-                    AuditEventEntity(
-                        id = IdGenerator.newId(),
-                        matterId = matterId,
-                        eventType = "TEXT_IMPORTED",
-                        description = "Added text source '$cleanTitle' (${chunks.size} chunks)",
-                        createdAt = now
-                    )
-                )
                 IngestionResult(document = entity, isDuplicate = false, chunkCount = chunks.size)
             } catch (failure: Throwable) {
                 if (!documentRowSaved) encryptedFile.delete()
@@ -386,8 +390,6 @@ class DocumentIngestionService(
                 ocrDerived = true,
                 createdAt = now
             )
-            documentDao.deleteChunksForDocument(document.id)
-            documentDao.insertChunks(chunks)
             val updated = document.copy(
                 chunkCount = chunks.size,
                 extractedPreview = clean.take(800),
@@ -396,16 +398,20 @@ class DocumentIngestionService(
                 state = if (document.pinnedOffline) DocumentState.PINNED_OFFLINE.name else DocumentState.INDEXED.name,
                 updatedAt = now
             )
-            documentDao.upsertDocument(updated)
-            auditDao.insertAuditEvent(
-                AuditEventEntity(
-                    id = IdGenerator.newId(),
-                    matterId = document.matterId,
-                    eventType = "OCR_TRANSCRIPTION_SAVED",
-                    description = "Indexed practitioner/OCR transcription for '${document.fileName}' (${chunks.size} chunks)",
-                    createdAt = now
+            database.withTransaction {
+                documentDao.deleteChunksForDocument(document.id)
+                documentDao.insertChunks(chunks)
+                documentDao.upsertDocument(updated)
+                auditDao.insertAuditEvent(
+                    AuditEventEntity(
+                        id = IdGenerator.newId(),
+                        matterId = document.matterId,
+                        eventType = "OCR_TRANSCRIPTION_SAVED",
+                        description = "Indexed practitioner/OCR transcription for '${document.fileName}' (${chunks.size} chunks)",
+                        createdAt = now
+                    )
                 )
-            )
+            }
             updated
         }
     }
@@ -453,31 +459,35 @@ class DocumentIngestionService(
     }
 
     suspend fun deleteLocalCacheOnly(document: DocumentEntity) = withContext(Dispatchers.IO) {
-        if (document.localFilePath.isNotBlank()) {
-            File(document.localFilePath).delete()
+        val localFile = document.localFilePath.takeIf { it.isNotBlank() }?.let(::File)
+        val now = DateTimeUtils.nowMillis()
+        database.withTransaction {
+            documentDao.deleteChunksForDocument(document.id)
+            documentDao.upsertDocument(
+                document.copy(
+                    localFilePath = "",
+                    pinnedOffline = false,
+                    chunkCount = 0,
+                    state = if (document.providerSource.contains("Drive", true) ||
+                        document.providerSource.contains("S3", true) ||
+                        document.providerSource.contains("Dropbox", true)
+                    ) DocumentState.CLOUD_ONLY.name else DocumentState.STALE.name,
+                    updatedAt = now
+                )
+            )
+            auditDao.insertAuditEvent(
+                AuditEventEntity(
+                    id = IdGenerator.newId(),
+                    matterId = document.matterId,
+                    eventType = "LOCAL_CACHE_DELETED",
+                    description = "Deleted local cached copy and index chunks for ${document.fileName}",
+                    createdAt = now
+                )
+            )
         }
-        documentDao.deleteChunksForDocument(document.id)
-        documentDao.upsertDocument(
-            document.copy(
-                localFilePath = "",
-                pinnedOffline = false,
-                chunkCount = 0,
-                state = if (document.providerSource.contains("Drive", true) ||
-                    document.providerSource.contains("S3", true) ||
-                    document.providerSource.contains("Dropbox", true)
-                ) DocumentState.CLOUD_ONLY.name else DocumentState.STALE.name,
-                updatedAt = DateTimeUtils.nowMillis()
-            )
-        )
-        auditDao.insertAuditEvent(
-            AuditEventEntity(
-                id = IdGenerator.newId(),
-                matterId = document.matterId,
-                eventType = "LOCAL_CACHE_DELETED",
-                description = "Deleted local cached copy and index chunks for ${document.fileName}",
-                createdAt = DateTimeUtils.nowMillis()
-            )
-        )
+        // Database state is committed first; a failed file deletion leaves only an orphan
+        // that the startup unreferenced-vault cleanup can safely identify.
+        localFile?.delete()
     }
 
     data class ExtractionOutcome(
