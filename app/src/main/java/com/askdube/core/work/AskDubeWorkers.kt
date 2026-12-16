@@ -17,6 +17,7 @@ import com.askdube.core.common.IdGenerator
 import com.askdube.core.database.ConfidentialityClass
 import com.askdube.core.database.SyncJobEntity
 import com.askdube.core.database.SyncJobStatus
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -87,6 +88,7 @@ class DocumentIngestionWorker(
                 Result.success()
             },
             onFailure = { err ->
+                val retryable = err is IOException && runAttemptCount < 5
                 dao.upsertSyncJob(
                     SyncJobEntity(
                         id = jobId,
@@ -94,13 +96,17 @@ class DocumentIngestionWorker(
                         matterId = matterId,
                         providerId = "local_saf_import",
                         operationType = "INGEST_DOCUMENT",
-                        status = SyncJobStatus.FAILED.name,
-                        errorDetail = err.message ?: "Ingestion error",
+                        status = if (retryable) SyncJobStatus.QUEUED.name else SyncJobStatus.FAILED.name,
+                        errorDetail = if (retryable) {
+                            "Temporary I/O failure; WorkManager retry scheduled (${runAttemptCount + 1}/5)."
+                        } else {
+                            err.message ?: "Ingestion error"
+                        },
                         createdAt = now,
                         updatedAt = finishTime
                     )
                 )
-                Result.failure()
+                if (retryable) Result.retry() else Result.failure()
             }
         )
     }
@@ -128,6 +134,7 @@ class DocumentIngestionWorker(
                 .putString(KEY_JOB_ID, jobId)
                 .build()
             val req = OneTimeWorkRequestBuilder<DocumentIngestionWorker>()
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .setInputData(data)
                 .build()
             WorkManager.getInstance(context).enqueue(req)

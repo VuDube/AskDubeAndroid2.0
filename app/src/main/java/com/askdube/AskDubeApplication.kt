@@ -1,6 +1,7 @@
 package com.askdube
 
 import android.app.Application
+import android.util.Log
 import com.askdube.core.ai.LocalInferenceManager
 import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.datastore.UserPreferencesRepository
@@ -12,6 +13,7 @@ import com.askdube.core.research.LegalResearchService
 import com.askdube.core.rag.LocalRagEngine
 import com.askdube.core.security.KeystoreCryptoManager
 import com.askdube.core.update.AppUpdateScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -116,7 +118,13 @@ class AskDubeApplication : Application() {
                 }
 
                 _startupState.value = AskDubeStartupState.Ready
-            } catch (_: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.e(
+                    "AskDubeApplication",
+                    "Workspace initialization failed (${failure.javaClass.simpleName}); details are intentionally excluded from logs."
+                )
                 _startupState.value = AskDubeStartupState.Failed(
                     "AskDube could not unlock its encrypted local workspace. Existing data has not been intentionally replaced. Check available device storage and retry."
                 )
