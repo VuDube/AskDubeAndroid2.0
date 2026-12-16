@@ -20,7 +20,7 @@ jobs:
 
       - name: Secret leak guard (no committed signing secrets or API tokens)
         run: |
-          if grep -rnIE --exclude-dir=.git --exclude-dir=.gradle --exclude-dir=docs --exclude-dir=.github "AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY" .; then
+          if grep -rnIE --exclude-dir=.git --exclude-dir=.gradle --exclude-dir=build --exclude-dir=node_modules "AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|GOCSPX-[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{22,}|gh[pousr]_[A-Za-z0-9_]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY" .; then
             echo "ERROR: Potential credential or private key detected in tracked files."
             exit 1
           fi
