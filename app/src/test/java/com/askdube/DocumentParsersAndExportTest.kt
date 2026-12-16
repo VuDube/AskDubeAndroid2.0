@@ -38,7 +38,7 @@ class DocumentParsersAndExportTest {
         db = Room.inMemoryDatabaseBuilder(context, AskDubeDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        ingestionService = DocumentIngestionService(context, db.documentDao(), db.draftingAndResearchDao())
+        ingestionService = DocumentIngestionService(context, db)
     }
 
     @After
