@@ -16,4 +16,4 @@ ASKDUBE_RELEASES_REPOSITORY = "AskDubeAndroid2.0"
 # - EXA_API_KEY
 # - PASSKEY_RP_ID
 # - PASSKEY_ORIGIN
-# - ASKDUBE_RELEASES_TOKEN (fine-grained GitHub token with Contents: read on this private repository)
+# - ASKDUBE_RELEASES_TOKEN (optional for public releases; required only if the release repository is private; fine-grained Contents: read)
