@@ -10,7 +10,8 @@
 | Threat | Mitigation |
 |---|---|
 | Confidential client files sent to external AI | No external LLM inference call is implemented. Current responses use deterministic rules and local FTS4 retrieval; Qwen3/Cactus neural inference is not integrated. Online research can send short user-approved queries to external search providers after a limited regex PII guard; this is not comprehensive de-identification. |
-| Cross-matter data leakage in chat or audits | SQLite queries filter strictly by `matterId`; `setActiveMatter()` clears selected source IDs. |
+| Cross-matter data leakage in chat or audits | SQLite queries filter by `matterId`; `setActiveMatter()` clears selected source IDs. Query and audit isolation still require adversarial multi-matter instrumentation tests. |
+| Public gateway abuse / provider-key consumption | Research routes return HTTP 503 unless `RESEARCH_GATEWAY_ENABLED=true`. Do not enable this flag until authenticated client identity and distributed rate limiting are implemented; the current in-memory rate limiter is isolate-local and is not a security boundary. |
 | Malicious prompt injection inside adversary PDFs/DOCX | `PromptInjectionSanitizer` detects override imperatives and isolates chunk text as untrusted source evidence. |
 | Shoulder surfing / unattended device access | `BiometricPrompt` lock + configurable `0/1/5/15` min background timeout (`ON_STOP` / `ON_START`). |
 | Cloud bucket compromise exposing client files | AKD1 encrypted-object storage and provider adapters are present, but the WorkManager cloud upload path currently fails closed. Production cloud sync is not enabled or accepted. |
