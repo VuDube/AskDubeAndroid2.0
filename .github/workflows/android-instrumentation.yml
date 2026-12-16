@@ -4,8 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "app/src/main/java/com/askdube/core/security/**"
-      - "app/src/main/java/com/askdube/core/database/**"
+      - "app/src/main/**"
       - "app/src/androidTest/**"
       - "app/build.gradle.kts"
       - "gradle/libs.versions.toml"
