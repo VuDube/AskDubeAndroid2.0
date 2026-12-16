@@ -279,6 +279,37 @@ test("GET /v1/updates/latest exposes only validated stable APK release metadata"
   assert.equal(JSON.stringify(manifest).includes("server-only-token"), false);
 });
 
+test("GET /v1/updates/latest supports public repositories without a GitHub token", async () => {
+  clearRateLimitsForTesting();
+  let requestHeaders;
+  const mockFetch = async (_input, init = {}) => {
+    requestHeaders = new Headers(init.headers);
+    return new Response(JSON.stringify({
+      tag_name: "v1.4.2",
+      body: "Android versionCode: 1042",
+      draft: false,
+      prerelease: false,
+      assets: [{
+        id: 77,
+        name: "AskDube-1.4.2.apk",
+        size: 987654,
+        digest: "sha256:" + "c".repeat(64),
+      }],
+    }), { status: 200 });
+  };
+  const response = await handleRequest(
+    new Request("https://updates.example.workers.dev/v1/updates/latest"),
+    {
+      ASKDUBE_RELEASES_OWNER: "VuDube",
+      ASKDUBE_RELEASES_REPOSITORY: "AskDubeAndroid2.0",
+    },
+    mockFetch
+  );
+  assert.equal(response.status, 200);
+  assert.equal(requestHeaders.has("Authorization"), false);
+  assert.equal((await response.json()).sha256, "c".repeat(64));
+});
+
 test("GET /v1/updates/latest fails closed when release distribution is not configured", async () => {
   clearRateLimitsForTesting();
   const response = await handleRequest(
