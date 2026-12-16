@@ -30,18 +30,21 @@ class VaultDatabaseSecurityInstrumentedTest {
     private lateinit var context: Context
     private val migrationDatabaseName = "askdube_sqlcipher_migration_test.db"
     private val tamperDatabaseName = "askdube_sqlcipher_tamper_test.db"
+    private val fts5DatabaseName = "askdube_sqlcipher_fts5_test.db"
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         cleanDatabase(migrationDatabaseName)
         cleanDatabase(tamperDatabaseName)
+        cleanDatabase(fts5DatabaseName)
     }
 
     @After
     fun tearDown() {
         cleanDatabase(migrationDatabaseName)
         cleanDatabase(tamperDatabaseName)
+        cleanDatabase(fts5DatabaseName)
     }
 
     @Test
@@ -125,6 +128,38 @@ class VaultDatabaseSecurityInstrumentedTest {
         }
         assertFalse(VaultDatabaseSecurity.isEncryptedDatabaseForTest(corruptedFile, passphrase))
         corruptedFile.delete()
+    }
+
+    @Test
+    fun sqlCipherAndroidBuildSupportsFts5() {
+        val plaintextRoom = createPlaintextRoomDatabase(fts5DatabaseName, "matter-fts5-test")
+        plaintextRoom.close()
+
+        val passphrase = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 7).toByte() })
+        VaultDatabaseSecurity.migratePlaintextDatabaseForTest(
+            context = context,
+            passphrase = passphrase,
+            databaseName = fts5DatabaseName
+        )
+
+        val encryptedRoom = Room.databaseBuilder(
+            context,
+            AskDubeDatabase::class.java,
+            fts5DatabaseName
+        )
+            .openHelperFactory(SupportOpenHelperFactory(passphrase.toByteArray(Charsets.UTF_8)))
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val sql = encryptedRoom.openHelper.writableDatabase
+            sql.execSQL("CREATE VIRTUAL TABLE temp.fts5_probe USING fts5(content)")
+            sql.execSQL("INSERT INTO temp.fts5_probe(content) VALUES ('South African legal authority')")
+            sql.query("SELECT rowid FROM temp.fts5_probe WHERE fts5_probe MATCH 'legal'").use { cursor ->
+                assertTrue("The production SQLCipher SQLite build must support FTS5 MATCH queries.", cursor.moveToFirst())
+            }
+        } finally {
+            encryptedRoom.close()
+        }
     }
 
     @Test
