@@ -14,16 +14,15 @@ import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.ConfidentialityClass
 import com.askdube.core.database.DocumentChunkEntity
-import com.askdube.core.database.DocumentDao
 import com.askdube.core.database.DocumentEntity
 import com.askdube.core.database.DocumentState
 import com.askdube.core.database.DocumentVersionEntity
-import com.askdube.core.database.DraftingAndResearchDao
 import com.askdube.core.security.KeystoreCryptoManager
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -138,6 +137,14 @@ class DocumentIngestionService(
     private val auditDao = database.draftingAndResearchDao()
     private val encryptedStorage = EncryptedDocumentStorage(context)
 
+    private suspend fun <T> captureResult(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    }
+
     suspend fun importFromUri(
         uri: Uri,
         matterId: String?,
@@ -145,7 +152,7 @@ class DocumentIngestionService(
         pinOffline: Boolean,
         providerSource: String = "Android SAF"
     ): Result<IngestionResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        captureResult {
             val (fileName, _) = queryDisplayNameAndSize(uri)
             val ext = fileName.substringAfterLast('.', "").lowercase()
             val declaredMime = context.contentResolver.getType(uri) ?: inferMime(ext)
@@ -279,7 +286,7 @@ class DocumentIngestionService(
         confidentiality: ConfidentialityClass,
         pinOffline: Boolean
     ): Result<IngestionResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        captureResult {
             val cleanTitle = title.trim().ifEmpty { "Pasted Legal Text" }
             val cleanBody = rawText.trim()
             require(cleanBody.isNotEmpty()) { "Pasted text cannot be empty." }
@@ -377,7 +384,7 @@ class DocumentIngestionService(
         document: DocumentEntity,
         transcribedText: String
     ): Result<DocumentEntity> = withContext(Dispatchers.IO) {
-        runCatching {
+        captureResult {
             val clean = transcribedText.trim()
             require(clean.isNotEmpty()) { "Transcription cannot be empty." }
             val now = DateTimeUtils.nowMillis()
