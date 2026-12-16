@@ -58,6 +58,7 @@ jobs:
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             debug-apk.sha256
+            gradle-test.log
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
