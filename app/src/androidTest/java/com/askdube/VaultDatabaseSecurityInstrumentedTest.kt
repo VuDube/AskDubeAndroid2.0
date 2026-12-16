@@ -173,8 +173,7 @@ class VaultDatabaseSecurityInstrumentedTest {
         try {
             val service = DocumentIngestionService(
                 context,
-                database.documentDao(),
-                database.draftingAndResearchDao()
+                database
             )
             val imported = service.importPastedText(
                 title = "Confidential import test",

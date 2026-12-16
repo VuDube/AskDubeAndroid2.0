@@ -91,8 +91,7 @@ class AskDubeApplication : Application() {
                 preferencesRepository = UserPreferencesRepository(this@AskDubeApplication)
                 documentIngestionService = DocumentIngestionService(
                     this@AskDubeApplication,
-                    openedDatabase.documentDao(),
-                    openedDatabase.draftingAndResearchDao()
+                    openedDatabase
                 )
                 ragEngine = LocalRagEngine(openedDatabase.documentDao())
                 inferenceManager = LocalInferenceManager(this@AskDubeApplication, ragEngine)
