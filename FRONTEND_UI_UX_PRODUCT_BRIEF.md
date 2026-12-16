@@ -4,7 +4,7 @@
  
 ## Complete Native Android Application — Visual Identity, User Experience, Screens, Navigation, Interactions and Design-System Specification
  
-**Document:** `ASKDUBE_FRONTEND_PRODUCT_BRIEF.md`
+**Document:** `ASKDUBE_FRONTEND_AskDube_PRODUCT_BRIEF.md`
 **Product:** AskDube
 **Document type:** Complete frontend UI/UX product specification
 **Platform:** Native Android
@@ -18,7 +18,7 @@
 **Design direction:** Premium, modern, restrained, sophisticated, accessible, mobile-first and adaptive
 **Product architecture:** Local-first, privacy-first, offline-first
 **Companion engineering authority:** `AGENTS.md`
-**Companion product and technical authority:** `PRODUCT_BRIEF.md`
+**Companion product and technical authority:** `AskDube_PRODUCT_BRIEF.md`
 **Status:** Definitive frontend implementation specification, subject to the explicit verification and approval gates contained herein.
  
 ***
@@ -76,7 +76,7 @@ The three controlling documents have distinct responsibilities:
 
 |Document|Authority|
 |---|---|
-|Original `PRODUCT_BRIEF.md`|Overall product requirements, legal capabilities, architecture, integrations, data and AI requirements|
+|Original `AskDube_PRODUCT_BRIEF.md`|Overall product requirements, legal capabilities, architecture, integrations, data and AI requirements|
 |`AGENTS.md`|Engineering execution, security, implementation discipline, architecture and quality gates|
 |This frontend product brief|Complete visual, interaction, navigation and frontend implementation requirements|
  
@@ -4533,7 +4533,7 @@ The implementation team must use current official documentation and validate the
  
 ## Core product and engineering documents
  
-- `PRODUCT_BRIEF.md`
+- `AskDube_PRODUCT_BRIEF.md`
 - `AGENTS.md`
 
  
