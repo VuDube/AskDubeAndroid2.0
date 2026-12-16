@@ -110,6 +110,53 @@ test("POST /v1/research/fetch blocks non-allowlisted arbitrary hosts and extract
   assert.match(okJson.extractedText, /Judgment paragraph 1/);
 });
 
+test("research fetch refuses redirects from allowlisted official hosts", async () => {
+  clearRateLimitsForTesting();
+  let fetchCalls = 0;
+  const redirectFetch = async (_input, init = {}) => {
+    fetchCalls += 1;
+    assert.equal(init.redirect, "manual");
+    return new Response("", {
+      status: 302,
+      headers: { Location: "http://169.254.169.254/latest/meta-data" },
+    });
+  };
+  const response = await handleRequest(
+    new Request("https://gateway.example.workers.dev/v1/research/fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://www.saflii.org/za/cases/ZASCA/2001/100.html" }),
+    }),
+    {},
+    redirectFetch
+  );
+  assert.equal(response.status, 502);
+  assert.equal(fetchCalls, 1, "gateway must not follow an upstream redirect");
+});
+
+test("research fetch enforces MAX_FETCH_BYTES while streaming the upstream body", async () => {
+  clearRateLimitsForTesting();
+  const oversizedFetch = async () => new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("0123456789"));
+      },
+    }),
+    { status: 200 }
+  );
+  const response = await handleRequest(
+    new Request("https://gateway.example.workers.dev/v1/research/fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://www.saflii.org/za/cases/ZASCA/2001/100.html" }),
+    }),
+    { MAX_FETCH_BYTES: "5" },
+    oversizedFetch
+  );
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /size limit/i);
+});
+
 test("Passkey routes require RP config and return WebAuthn challenge when configured", async () => {
   clearRateLimitsForTesting();
   const unconfigured = await handleRequest(
