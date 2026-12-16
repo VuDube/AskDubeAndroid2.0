@@ -41,16 +41,22 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           ASKDUBE_RELEASES_TOKEN: ${{ secrets.ASKDUBE_RELEASES_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for secret_name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID ASKDUBE_RELEASES_TOKEN; do
+          for secret_name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
             if [[ -z "${!secret_name:-}" ]]; then
               echo "::error::Missing repository Actions secret: ${secret_name}."
               exit 1
             fi
           done
+          REPOSITORY_IS_PRIVATE="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.private')"
+          if [[ "${REPOSITORY_IS_PRIVATE}" == "true" && -z "${ASKDUBE_RELEASES_TOKEN:-}" ]]; then
+            echo "::error::A least-privilege ASKDUBE_RELEASES_TOKEN is required for private release repositories."
+            exit 1
+          fi
 
-      - name: Publish private GitHub Release read credential to Worker secret store
+      - name: Configure optional GitHub Release read credential in Worker secret store
         working-directory: backend/research-gateway
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -58,7 +64,11 @@ jobs:
           ASKDUBE_RELEASES_TOKEN: ${{ secrets.ASKDUBE_RELEASES_TOKEN }}
         run: |
           set -euo pipefail
-          printf '%s' "${ASKDUBE_RELEASES_TOKEN}" | npx wrangler secret put ASKDUBE_RELEASES_TOKEN
+          if [[ -n "${ASKDUBE_RELEASES_TOKEN:-}" ]]; then
+            printf '%s' "${ASKDUBE_RELEASES_TOKEN}" | npx wrangler secret put ASKDUBE_RELEASES_TOKEN
+          else
+            echo "Public repository detected; unauthenticated read of public releases is sufficient."
+          fi
 
       - name: Deploy Cloudflare Worker
         working-directory: backend/research-gateway
