@@ -21,6 +21,19 @@ test("GET /health never exposes secret values and reports capabilities", async (
   assert.equal(body.providersConfigured.exa, false);
 });
 
+test("research routes fail closed until the operator enables authenticated access", async () => {
+  clearRateLimitsForTesting();
+  const response = await handleRequest(
+    new Request("https://gateway.example.workers.dev/v1/research/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "section 174 discharge" }),
+    }),
+    {}
+  );
+  assert.equal(response.status, 503);
+});
+
 test("POST /v1/research/search rejects SA 13-digit ID numbers and oversized document dumps", async () => {
   clearRateLimitsForTesting();
   const piiRes = await handleRequest(
@@ -69,7 +82,7 @@ test("POST /v1/research/search uses Brave when configured with mock fetch", asyn
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: "section 174 discharge Lubaxa" }),
     }),
-    { BRAVE_API_KEY: "test-brave-key" },
+    { RESEARCH_GATEWAY_ENABLED: "true", BRAVE_API_KEY: "test-brave-key" },
     mockFetch
   );
   assert.equal(res.status, 200);
@@ -101,7 +114,7 @@ test("POST /v1/research/fetch blocks non-allowlisted arbitrary hosts and extract
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: "https://www.saflii.org/za/cases/ZASCA/2001/100.html" }),
     }),
-    {},
+    { RESEARCH_GATEWAY_ENABLED: "true" },
     allowedFetch
   );
   assert.equal(okRes.status, 200);
@@ -127,7 +140,7 @@ test("research fetch refuses redirects from allowlisted official hosts", async (
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: "https://www.saflii.org/za/cases/ZASCA/2001/100.html" }),
     }),
-    {},
+    { RESEARCH_GATEWAY_ENABLED: "true" },
     redirectFetch
   );
   assert.equal(response.status, 502);
@@ -150,7 +163,7 @@ test("research fetch enforces MAX_FETCH_BYTES while streaming the upstream body"
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: "https://www.saflii.org/za/cases/ZASCA/2001/100.html" }),
     }),
-    { MAX_FETCH_BYTES: "5" },
+    { RESEARCH_GATEWAY_ENABLED: "true", MAX_FETCH_BYTES: "5" },
     oversizedFetch
   );
   assert.equal(response.status, 502);
