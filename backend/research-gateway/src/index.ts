@@ -5,6 +5,7 @@ import { handlePasskeyEndpoint } from "./auth/passkeys.ts";
 
 export interface Env {
   BRAVE_API_KEY?: string;
+  RESEARCH_GATEWAY_ENABLED?: string;
   EXA_API_KEY?: string;
   PASSKEY_RP_ID?: string;
   PASSKEY_ORIGIN?: string;
@@ -293,6 +294,14 @@ export async function handleRequest(
   const url = new URL(request.url);
   const path = url.pathname;
 
+  if ((path === "/v1/research/search" || path === "/v1/research/fetch") &&
+      env.RESEARCH_GATEWAY_ENABLED !== "true") {
+    return jsonResponse(503, {
+      ok: false,
+      error: "Remote legal research is disabled until authenticated access, distributed rate limiting and privacy controls have been accepted.",
+    });
+  }
+
   if (path === "/health" && request.method === "GET") {
     return jsonResponse(200, {
       ok: true,
@@ -303,6 +312,7 @@ export async function handleRequest(
         safliiOfficial: true,
         passkeysRpConfigured: Boolean(env.PASSKEY_RP_ID && env.PASSKEY_ORIGIN),
         updatesConfigured: Boolean(releaseConfiguration(env)),
+        researchEnabled: env.RESEARCH_GATEWAY_ENABLED === "true",
       },
     });
   }
