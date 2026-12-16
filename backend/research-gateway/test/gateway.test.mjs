@@ -6,6 +6,8 @@ import {
   handleRequest,
 } from "../src/index.ts";
 
+const allowTestResearch = async () => true;
+
 test("GET /health never exposes secret values and reports capabilities", async () => {
   clearRateLimitsForTesting();
   const res = await handleRequest(
@@ -32,6 +34,18 @@ test("research routes fail closed until the gateway is explicitly enabled", asyn
     {}
   );
   assert.equal(response.status, 503);
+
+  const unauthenticated = await handleRequest(
+    new Request("https://gateway.example.workers.dev/v1/research/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "section 174 discharge" }),
+    }),
+    { RESEARCH_GATEWAY_ENABLED: "true" },
+    fetch,
+    allowTestResearch
+  );
+  assert.equal(unauthenticated.status, 401);
 });
 
 test("POST /v1/research/search rejects SA 13-digit ID numbers and oversized document dumps", async () => {
@@ -42,7 +56,9 @@ test("POST /v1/research/search rejects SA 13-digit ID numbers and oversized docu
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: "bail application for 9001015009087" }),
     }),
-    { RESEARCH_GATEWAY_ENABLED: "true" }
+    { RESEARCH_GATEWAY_ENABLED: "true" },
+    fetch,
+    allowTestResearch
   );
   assert.equal(piiRes.status, 422);
 
@@ -52,7 +68,9 @@ test("POST /v1/research/search rejects SA 13-digit ID numbers and oversized docu
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: "a".repeat(400) }),
     }),
-    { RESEARCH_GATEWAY_ENABLED: "true" }
+    { RESEARCH_GATEWAY_ENABLED: "true" },
+    fetch,
+    allowTestResearch
   );
   assert.equal(longRes.status, 400);
   assert.notEqual(containsSensitivePayload("9001015009087"), null);
@@ -83,7 +101,8 @@ test("POST /v1/research/search uses Brave when configured with mock fetch", asyn
       body: JSON.stringify({ query: "section 174 discharge Lubaxa" }),
     }),
     { RESEARCH_GATEWAY_ENABLED: "true", BRAVE_API_KEY: "test-brave-key" },
-    mockFetch
+    mockFetch,
+    allowTestResearch
   );
   assert.equal(res.status, 200);
   const data = await res.json();
@@ -100,7 +119,9 @@ test("POST /v1/research/fetch blocks non-allowlisted arbitrary hosts and extract
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: "http://169.254.169.254/latest/meta-data" }),
     }),
-    { RESEARCH_GATEWAY_ENABLED: "true" }
+    { RESEARCH_GATEWAY_ENABLED: "true" },
+    fetch,
+    allowTestResearch
   );
   assert.equal(blocked.status, 403);
 
@@ -115,7 +136,8 @@ test("POST /v1/research/fetch blocks non-allowlisted arbitrary hosts and extract
       body: JSON.stringify({ url: "https://www.saflii.org/za/cases/ZASCA/2001/100.html" }),
     }),
     { RESEARCH_GATEWAY_ENABLED: "true" },
-    allowedFetch
+    allowedFetch,
+    allowTestResearch
   );
   assert.equal(okRes.status, 200);
   const okJson = await okRes.json();
@@ -141,7 +163,8 @@ test("research fetch refuses redirects from allowlisted official hosts", async (
       body: JSON.stringify({ url: "https://www.saflii.org/za/cases/ZASCA/2001/100.html" }),
     }),
     { RESEARCH_GATEWAY_ENABLED: "true" },
-    redirectFetch
+    redirectFetch,
+    allowTestResearch
   );
   assert.equal(response.status, 502);
   assert.equal(fetchCalls, 1, "gateway must not follow an upstream redirect");
@@ -164,7 +187,8 @@ test("research fetch enforces MAX_FETCH_BYTES while streaming the upstream body"
       body: JSON.stringify({ url: "https://www.saflii.org/za/cases/ZASCA/2001/100.html" }),
     }),
     { RESEARCH_GATEWAY_ENABLED: "true", MAX_FETCH_BYTES: "5" },
-    oversizedFetch
+    oversizedFetch,
+    allowTestResearch
   );
   assert.equal(response.status, 502);
   assert.match((await response.json()).error, /size limit/i);
@@ -228,9 +252,9 @@ test("Rate limiter enforces max requests per minute", async () => {
       body: JSON.stringify({ query: "prescription act" }),
     });
   const env = { RESEARCH_GATEWAY_ENABLED: "true", RATE_LIMIT_MAX_PER_MIN: "2" };
-  const r1 = await handleRequest(makeReq(), env, async () => new Response("ok", { status: 200 }));
-  const r2 = await handleRequest(makeReq(), env, async () => new Response("ok", { status: 200 }));
-  const r3 = await handleRequest(makeReq(), env, async () => new Response("ok", { status: 200 }));
+  const r1 = await handleRequest(makeReq(), env, async () => new Response("ok", { status: 200 }), allowTestResearch);
+  const r2 = await handleRequest(makeReq(), env, async () => new Response("ok", { status: 200 }), allowTestResearch);
+  const r3 = await handleRequest(makeReq(), env, async () => new Response("ok", { status: 200 }), allowTestResearch);
   assert.equal(r1.status, 200);
   assert.equal(r2.status, 200);
   assert.equal(r3.status, 429);

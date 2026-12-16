@@ -289,17 +289,27 @@ async function handleAskDubeUpdateRequest(
 export async function handleRequest(
   request: Request,
   env: Env,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  authorizeResearchRequest: (request: Request, env: Env) => boolean | Promise<boolean> = async () => false
 ): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
 
-  if ((path === "/v1/research/search" || path === "/v1/research/fetch") &&
-      env.RESEARCH_GATEWAY_ENABLED !== "true") {
-    return jsonResponse(503, {
-      ok: false,
-      error: "Remote legal research is disabled until authenticated access, distributed rate limiting and privacy controls have been accepted.",
-    });
+  if (path === "/v1/research/search" || path === "/v1/research/fetch") {
+    if (env.RESEARCH_GATEWAY_ENABLED !== "true") {
+      return jsonResponse(503, {
+        ok: false,
+        error: "Remote legal research is disabled until authenticated access, distributed rate limiting and privacy controls have been accepted.",
+      });
+    }
+    // The production Worker uses this default-deny authorizer until a real identity
+    // provider is integrated. Setting the operator flag alone never authenticates a client.
+    if (!(await authorizeResearchRequest(request, env))) {
+      return jsonResponse(401, {
+        ok: false,
+        error: "Authenticated client access is not implemented for remote legal research.",
+      });
+    }
   }
 
   if (path === "/health" && request.method === "GET") {
@@ -312,7 +322,8 @@ export async function handleRequest(
         safliiOfficial: true,
         passkeysRpConfigured: Boolean(env.PASSKEY_RP_ID && env.PASSKEY_ORIGIN),
         updatesConfigured: Boolean(releaseConfiguration(env)),
-        researchEnabled: env.RESEARCH_GATEWAY_ENABLED === "true",
+        researchEnabled: false,
+        researchGateOpen: env.RESEARCH_GATEWAY_ENABLED === "true",
       },
     });
   }
