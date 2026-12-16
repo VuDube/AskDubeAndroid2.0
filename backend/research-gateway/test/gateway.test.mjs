@@ -21,7 +21,7 @@ test("GET /health never exposes secret values and reports capabilities", async (
   assert.equal(body.providersConfigured.exa, false);
 });
 
-test("research routes fail closed until the operator enables authenticated access", async () => {
+test("research routes fail closed until the gateway is explicitly enabled", async () => {
   clearRateLimitsForTesting();
   const response = await handleRequest(
     new Request("https://gateway.example.workers.dev/v1/research/search", {
@@ -42,7 +42,7 @@ test("POST /v1/research/search rejects SA 13-digit ID numbers and oversized docu
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: "bail application for 9001015009087" }),
     }),
-    {}
+    { RESEARCH_GATEWAY_ENABLED: "true" }
   );
   assert.equal(piiRes.status, 422);
 
@@ -52,7 +52,7 @@ test("POST /v1/research/search rejects SA 13-digit ID numbers and oversized docu
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: "a".repeat(400) }),
     }),
-    {}
+    { RESEARCH_GATEWAY_ENABLED: "true" }
   );
   assert.equal(longRes.status, 400);
   assert.notEqual(containsSensitivePayload("9001015009087"), null);
@@ -100,7 +100,7 @@ test("POST /v1/research/fetch blocks non-allowlisted arbitrary hosts and extract
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: "http://169.254.169.254/latest/meta-data" }),
     }),
-    {}
+    { RESEARCH_GATEWAY_ENABLED: "true" }
   );
   assert.equal(blocked.status, 403);
 
