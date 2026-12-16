@@ -4,7 +4,7 @@
  
 ## Complete Native Android Application — Visual Identity, User Experience, Screens, Navigation, Interactions and Design-System Specification
  
-**Document:** `ASKDUBE_FRONTEND_AskDube_PRODUCT_BRIEF.md`
+**Document:** `FRONTEND_UI_UX_PRODUCT_BRIEF.md`
 **Product:** AskDube
 **Document type:** Complete frontend UI/UX product specification
 **Platform:** Native Android
