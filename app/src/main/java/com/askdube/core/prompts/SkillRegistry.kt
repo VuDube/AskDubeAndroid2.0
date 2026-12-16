@@ -79,9 +79,7 @@ object SkillRegistry {
                         }
                     }
                 }.trim()
-                val normalizedSkills = manifest.skills.map { s ->
-                    s.copy(status = "Active (${s.executionEngine})")
-                }
+                val normalizedSkills = manifest.skills.map(::markExecutionUnverified)
                 LoadedPromptPack(
                     manifest = manifest.copy(skills = normalizedSkills),
                     manifestSha256 = sha,
@@ -94,7 +92,7 @@ object SkillRegistry {
                         packId = "askdube-za-legal-core",
                         version = promptPackVersion,
                         jurisdiction = "Republic of South Africa",
-                        skills = defaultSkills
+                        skills = defaultSkills.map(::markExecutionUnverified)
                     ),
                     manifestSha256 = "fallback-in-memory",
                     systemPromptText = "AskDube South African Legal System Prompt (fallback).",
@@ -109,7 +107,11 @@ object SkillRegistry {
     fun parseManifestJson(rawJson: String): PromptPackManifest = json.decodeFromString(rawJson)
 
     val skills: List<SkillDescriptor>
-        get() = cachedPack?.manifest?.skills?.takeIf { it.isNotEmpty() } ?: defaultSkills
+        get() = cachedPack?.manifest?.skills?.takeIf { it.isNotEmpty() }
+            ?: defaultSkills.map(::markExecutionUnverified)
+
+    private fun markExecutionUnverified(skill: SkillDescriptor): SkillDescriptor =
+        skill.copy(status = "Declared — execution not independently verified")
 
     fun currentPackVersion(): String = cachedPack?.manifest?.version ?: promptPackVersion
 
