@@ -2,7 +2,7 @@
 
 ## Current security state
 
-The Worker is a development implementation, not an accepted production gateway. Research endpoints fail closed unless `RESEARCH_GATEWAY_ENABLED=true`. The current Wrangler configuration deliberately does not set this flag.
+The Worker is a development implementation, not an accepted production gateway. Research endpoints fail closed by default. They return HTTP 503 unless `RESEARCH_GATEWAY_ENABLED=true`; even when the operator flag is true, the production Worker currently uses a default-deny authorizer and returns HTTP 401 because no authenticated client identity provider is integrated. The current Wrangler configuration deliberately does not set the flag.
 
 **Do not enable remote research or deploy provider API keys until all of the following are implemented and accepted:**
 - authenticated client identity and server-side authorisation;
@@ -15,7 +15,7 @@ A static token embedded in the Android APK is not an acceptable substitute for c
 ## Endpoints
 
 - `GET /health` — non-sensitive capability flags, including whether research is enabled and whether update distribution is configured.
-- `POST /v1/research/search` — Brave, Exa and SAFLII research provider route. Returns HTTP 503 unless `RESEARCH_GATEWAY_ENABLED=true`. When enabled, the current server-side PII guard is limited pattern detection, not comprehensive de-identification.
+- `POST /v1/research/search` — Brave, Exa and SAFLII research provider route. Returns HTTP 503 while `RESEARCH_GATEWAY_ENABLED` is unset and HTTP 401 for unauthenticated requests even if the operator flag is set. The current production authorizer denies all requests until a real identity provider is wired. If later enabled, the server-side PII guard is limited pattern detection, not comprehensive de-identification.
 - `POST /v1/research/fetch` — HTTPS host-allowlisted source fetch. Upstream redirects are refused and response bodies are bounded by `MAX_FETCH_BYTES`.
 - `POST /v1/auth/passkeys/register/challenge` and `/verify` — development challenge/verification routes. Verification deliberately returns HTTP 501 with `ok:false` and `verified:false` until a real WebAuthn relying party is implemented.
 - `POST /v1/auth/passkeys/login/challenge` and `/verify` — development challenge/verification routes. Verification deliberately returns HTTP 501 until durable challenge storage, credential persistence, origin/RP-ID validation, signature verification and replay protection are implemented.
