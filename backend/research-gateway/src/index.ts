@@ -118,13 +118,13 @@ interface AskDubeReleaseManifest {
   releasePageUrl: string;
 }
 
-function releaseConfiguration(env: Env): { token: string; owner: string; repository: string } | null {
+function releaseConfiguration(env: Env): { token?: string; owner: string; repository: string } | null {
   const token = env.ASKDUBE_RELEASES_TOKEN?.trim();
   const owner = env.ASKDUBE_RELEASES_OWNER?.trim();
   const repository = env.ASKDUBE_RELEASES_REPOSITORY?.trim();
-  if (!token || !owner || !repository) return null;
+  if (!owner || !repository) return null;
   if (!/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(repository)) return null;
-  return { token, owner, repository };
+  return { ...(token ? { token } : {}), owner, repository };
 }
 
 async function getLatestAskDubeRelease(
@@ -144,7 +144,7 @@ async function getLatestAskDubeRelease(
       method: "GET",
       headers: {
         Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${config.token}`,
+        ...(config.token ? { Authorization: `Bearer ${config.token}` } : {}),
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "AskDube-Update-Gateway",
       },
@@ -240,7 +240,7 @@ async function handleAskDubeUpdateRequest(
         redirect: "manual",
         headers: {
           Accept: "application/octet-stream",
-          Authorization: `Bearer ${config.token}`,
+          ...(config.token ? { Authorization: `Bearer ${config.token}` } : {}),
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": "AskDube-Update-Gateway",
         },
