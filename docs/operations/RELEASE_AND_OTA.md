@@ -48,7 +48,7 @@ Replace the password examples with the exact values in the generated local crede
 
 ## Publishing a release
 
-Only publish from a reviewed, merged, tested commit on the protected default branch:
+Only publish from a reviewed, merged, tested commit on the default branch after branch protection and required-check enforcement have been configured. The current `main` branch is reported unprotected and has no repository rulesets, so this release prerequisite is not presently satisfied:
 
 ```bash
 git checkout main
@@ -74,7 +74,7 @@ The workflow intentionally fails closed if signing is not configured. It does no
 
 ### Important repository privacy constraint
 
-The source repository is private. A normal unauthenticated Android app cannot query or download private GitHub Release assets. A GitHub token or client secret must never be embedded in the APK. The release workflow therefore does not claim that an in-app updater is active.
+The repository is currently reported by GitHub as public. Previous project notes described it as private, so visibility must be explicitly reconciled before production. If it remains public, the Worker can query public releases without a GitHub token; if it is changed to private, a least-privilege token must be stored only as a Cloudflare Worker secret. A token or client secret must never be embedded in the APK.
 
 ### Recommended zero-cost architecture
 
@@ -107,7 +107,7 @@ Cloudflare documents a Workers Free allowance of 100,000 requests/day and 10 ms 
 
 ### Implemented update path
 
-The current development branch now contains:
+The current development branch contains:
 - Worker routes `GET /v1/updates/latest` and `GET /v1/updates/apk`.
 - Exact stable-release and APK filename validation, semantic version checks, GitHub asset SHA-256 requirement, and trusted GitHub asset-redirect host validation.
 - Streaming APK proxying; the Worker does not buffer the APK in memory.
@@ -126,7 +126,7 @@ Add these GitHub repository Actions secrets:
 - `CLOUDFLARE_ACCOUNT_ID`.
 - `ASKDUBE_RELEASES_TOKEN` — a fine-grained GitHub token restricted to this private repository with **Contents: read** only.
 
-The deployment workflow publishes `ASKDUBE_RELEASES_TOKEN` to the Cloudflare Worker secret store and deploys the gateway. The token is never placed in the APK or repository files. After the first successful deployment, copy the actual `workers.dev` URL shown by Wrangler and add this GitHub repository Actions variable:
+For a private release repository, the deployment workflow publishes `ASKDUBE_RELEASES_TOKEN` to the Cloudflare Worker secret store. For a public repository, an unauthenticated GitHub release read is sufficient and the token is optional. In either case the token, if used, is never placed in the APK or repository files. After the first successful deployment, copy the actual `workers.dev` URL shown by Wrangler and add this GitHub repository Actions variable:
 
 ```text
 ASKDUBE_UPDATE_MANIFEST_URL=https://<actual-worker-host>/v1/updates/latest
@@ -141,3 +141,12 @@ The app checks for updates when it enters the foreground after onboarding and al
 ### Activation gate
 
 The update path is not considered operational until the Worker is deployed to the user's Cloudflare account, its GitHub read-only secret is configured, the real manifest URL is set in the repository variable, a signed production release is published, and a real Android device successfully checks, downloads, verifies and hands the APK to Android's installer. Until those account-specific steps and device tests are completed, the app must not display a fictitious "updates enabled" status.
+
+
+## Current repository acceptance state (2026-12-16)
+
+- GitHub reports this repository as **public**; no repository rulesets are configured and the `main` branch metadata reports `protected=false`.
+- Four pull requests are open and marked draft; none is merged. No GitHub Release or release tag is currently present.
+- The release workflow builds and publishes a signed APK only; no AAB build is configured. The APK path is the selected direct-download distribution contract.
+- Production signing secrets, Cloudflare deployment credentials, deployed Worker URL and physical-device acceptance have not been verified from this audit.
+- The deployment workflow and app updater must remain inactive until the visibility decision, authentication, release signing and end-to-end acceptance gates are resolved.
