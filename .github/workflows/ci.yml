@@ -95,7 +95,7 @@ jobs:
         working-directory: backend/research-gateway
         run: |
           set -o pipefail
-          node --experimental-strip-types --test --test-reporter=tap test/gateway.test.mjs | tee ../../../gateway-tests.tap
+          node --experimental-strip-types --test --test-reporter=tap test/gateway.test.mjs | tee ../../gateway-tests.tap
 
       - name: Upload generated gateway package lock (bootstrap)
         if: always()
