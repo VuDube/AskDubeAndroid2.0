@@ -30,7 +30,7 @@ jobs:
 
       - name: Install gateway toolchain
         working-directory: backend/research-gateway
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Run gateway and update-distribution tests
         working-directory: backend/research-gateway
