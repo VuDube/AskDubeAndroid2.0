@@ -38,7 +38,7 @@ jobs:
       - name: Commit the generated lockfile without secrets
         run: |
           set -euo pipefail
-          if git diff --quiet -- backend/research-gateway/package-lock.json; then
+          if [[ -z "$(git status --porcelain -- backend/research-gateway/package-lock.json)" ]]; then
             echo "No lockfile change is required."
             exit 0
           fi
