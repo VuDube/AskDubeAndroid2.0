@@ -83,10 +83,6 @@ jobs:
         with:
           node-version: '22.18'
 
-      - name: Generate gateway package lock (one-time bootstrap artifact)
-        working-directory: backend/research-gateway
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-
       - name: Install exact locked gateway dependencies
         working-directory: backend/research-gateway
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -96,14 +92,6 @@ jobs:
         run: |
           set -o pipefail
           node --experimental-strip-types --test --test-reporter=tap test/gateway.test.mjs | tee ../../gateway-tests.tap
-
-      - name: Upload generated gateway package lock (bootstrap)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned release
-        with:
-          name: askdube-gateway-lock-bootstrap-${{ github.run_number }}
-          if-no-files-found: warn
-          path: backend/research-gateway/package-lock.json
 
       - name: Upload Gateway Test Report
         if: always()
