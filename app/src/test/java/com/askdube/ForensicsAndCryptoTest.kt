@@ -211,19 +211,23 @@ class ForensicsAndCryptoTest {
     }
 
     @Test
-    fun localVaultRejectsPathTraversalForReadAndDelete() = runBlocking {
-        val outsideVaultFile = File(context.filesDir, "outside-vault-test.txt")
-        outsideVaultFile.writeText("confidential sentinel")
+    fun localVaultRejectsPathTraversalForReadAndDelete() {
+        runBlocking {
+            val outsideVaultFile = File(context.filesDir, "outside-vault-test.txt")
+            outsideVaultFile.writeText("confidential sentinel")
 
-        val provider = LocalEncryptedVaultStorageProvider(context)
-        val traversalKey = "../outside-vault-test.txt"
+            try {
+                val provider = LocalEncryptedVaultStorageProvider(context)
+                val traversalKey = "../outside-vault-test.txt"
 
-        assertTrue(provider.downloadAndDecryptObject(traversalKey).isFailure)
-        assertTrue(provider.deleteRemoteObject(traversalKey).isFailure)
-        assertTrue(outsideVaultFile.exists())
-        assertEquals("confidential sentinel", outsideVaultFile.readText())
-
-        outsideVaultFile.delete()
+                assertTrue(provider.downloadAndDecryptObject(traversalKey).isFailure)
+                assertTrue(provider.deleteRemoteObject(traversalKey).isFailure)
+                assertTrue(outsideVaultFile.exists())
+                assertEquals("confidential sentinel", outsideVaultFile.readText())
+            } finally {
+                outsideVaultFile.delete()
+            }
+        }
     }
 
     @Test
