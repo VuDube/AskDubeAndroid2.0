@@ -13,6 +13,7 @@ import com.askdube.core.rag.VerifiedCitation
 import com.askdube.core.security.KeystoreCryptoManager
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
+import com.askdube.core.storage.LocalEncryptedVaultStorageProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -24,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.security.SecureRandom
 import java.util.Date
 import javax.crypto.spec.SecretKeySpec
@@ -206,6 +208,22 @@ class ForensicsAndCryptoTest {
 
         val invalidDataIvLength = encrypted.copyOf().also { it[67] = 11 }
         assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidDataIvLength, kek).isFailure)
+    }
+
+    @Test
+    fun localVaultRejectsPathTraversalForReadAndDelete() = runBlocking {
+        val outsideVaultFile = File(context.filesDir, "outside-vault-test.txt")
+        outsideVaultFile.writeText("confidential sentinel")
+
+        val provider = LocalEncryptedVaultStorageProvider(context)
+        val traversalKey = "../outside-vault-test.txt"
+
+        assertTrue(provider.downloadAndDecryptObject(traversalKey).isFailure)
+        assertTrue(provider.deleteRemoteObject(traversalKey).isFailure)
+        assertTrue(outsideVaultFile.exists())
+        assertEquals("confidential sentinel", outsideVaultFile.readText())
+
+        outsideVaultFile.delete()
     }
 
     @Test
