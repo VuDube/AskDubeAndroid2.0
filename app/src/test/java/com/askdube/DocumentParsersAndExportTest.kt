@@ -25,7 +25,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(application = RobolectricTestApplication::class, sdk = [35])
 class DocumentParsersAndExportTest {
 
     private lateinit var context: Context
@@ -38,7 +38,7 @@ class DocumentParsersAndExportTest {
         db = Room.inMemoryDatabaseBuilder(context, AskDubeDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        ingestionService = DocumentIngestionService(context, db.documentDao(), db.draftingAndResearchDao())
+        ingestionService = DocumentIngestionService(context, db)
     }
 
     @After

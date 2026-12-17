@@ -8,9 +8,12 @@ ALLOWED_SA_HOSTS = "www.saflii.org,saflii.org,www.gov.za,gov.za,www.judiciary.or
 RATE_LIMIT_MAX_PER_MIN = "30"
 MAX_QUERY_CHARS = "320"
 MAX_FETCH_BYTES = "131072"
+ASKDUBE_RELEASES_OWNER = "VuDube"
+ASKDUBE_RELEASES_REPOSITORY = "AskDubeAndroid2.0"
 
 # Secrets MUST be configured via `wrangler secret put` and NEVER committed here:
 # - BRAVE_API_KEY
 # - EXA_API_KEY
 # - PASSKEY_RP_ID
 # - PASSKEY_ORIGIN
+# - ASKDUBE_RELEASES_TOKEN (optional for public releases; required only if the release repository is private; fine-grained Contents: read)

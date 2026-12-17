@@ -73,7 +73,25 @@ class LocalEncryptedVaultStorageProvider(
     private val context: Context
 ) : DocumentStorageProvider {
     override val providerId: String = "local_encrypted_vault"
-    private val encVaultDir: File by lazy { File(context.filesDir, "encrypted_vault").apply { mkdirs() } }
+    private val encVaultDir: File by lazy {
+        File(context.filesDir, "encrypted_vault").apply {
+            check(isDirectory || mkdirs()) { "Unable to create the private encrypted vault directory." }
+        }
+    }
+
+    /**
+     * Resolve only application-generated opaque object names. Never allow caller-controlled
+     * path components to escape the encrypted vault directory.
+     */
+    private fun resolveVaultObjectFile(objectKey: String): File {
+        require(objectKey.matches(Regex("(?i)^obj_[a-f0-9]{32}\\.akd1$"))) {
+            "Invalid encrypted vault object key."
+        }
+        val root = encVaultDir.canonicalFile
+        val candidate = File(root, objectKey).canonicalFile
+        require(candidate.parentFile == root) { "Encrypted vault object path is outside the vault." }
+        return candidate
+    }
 
     override suspend fun verifyConnection(): Result<String> = runCatching {
         val status = KeystoreCryptoManager.ensureMasterKey()
@@ -83,16 +101,18 @@ class LocalEncryptedVaultStorageProvider(
 
     override suspend fun listObjects(prefix: String): Result<List<RemoteObjectDescriptor>> = withContext(Dispatchers.IO) {
         runCatching {
-            encVaultDir.listFiles()?.map { f ->
-                RemoteObjectDescriptor(
-                    objectKey = f.name,
-                    displayName = f.name,
-                    sizeBytes = f.length(),
-                    eTagOrHash = f.inputStream().use { KeystoreCryptoManager.sha256Stream(it) },
-                    lastModifiedLabel = DateTimeUtils.formatDateTime(f.lastModified()),
-                    encryptedEnvelope = true
-                )
-            } ?: emptyList()
+            encVaultDir.listFiles()
+                ?.filter { it.isFile && it.name.matches(Regex("(?i)^obj_[a-f0-9]{32}\\.akd1$")) && it.name.startsWith(prefix) }
+                ?.map { f ->
+                    RemoteObjectDescriptor(
+                        objectKey = f.name,
+                        displayName = f.name,
+                        sizeBytes = f.length(),
+                        eTagOrHash = f.inputStream().use { KeystoreCryptoManager.sha256Stream(it) },
+                        lastModifiedLabel = DateTimeUtils.formatDateTime(f.lastModified()),
+                        encryptedEnvelope = true
+                    )
+                } ?: emptyList()
         }
     }
 
@@ -104,8 +124,15 @@ class LocalEncryptedVaultStorageProvider(
         runCatching {
             val opaqueKey = "obj_${UUID.randomUUID().toString().replace("-", "")}.akd1"
             val sealed = KeystoreCryptoManager.encryptEnvelope(plaintextBytes, explicitKek).getOrThrow()
-            val target = File(encVaultDir, opaqueKey)
-            target.writeBytes(sealed)
+            val target = resolveVaultObjectFile(opaqueKey)
+            check(!target.exists()) { "Encrypted vault object already exists." }
+            val temporary = File(encVaultDir, ".${opaqueKey}.${UUID.randomUUID()}.tmp")
+            try {
+                temporary.writeBytes(sealed)
+                check(temporary.renameTo(target)) { "Unable to commit encrypted vault object atomically." }
+            } finally {
+                temporary.delete()
+            }
             RemoteObjectDescriptor(
                 objectKey = opaqueKey,
                 displayName = opaqueKey,
@@ -122,15 +149,16 @@ class LocalEncryptedVaultStorageProvider(
         explicitKek: SecretKey?
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
-            val file = File(encVaultDir, objectKey)
-            if (!file.exists()) throw AppError.InvalidFile("Encrypted vault object not found.")
+            val file = resolveVaultObjectFile(objectKey)
+            if (!file.isFile) throw AppError.InvalidFile("Encrypted vault object not found.")
             KeystoreCryptoManager.decryptEnvelope(file.readBytes(), explicitKek).getOrThrow()
         }
     }
 
     override suspend fun deleteRemoteObject(objectKey: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            File(encVaultDir, objectKey).delete()
+            val file = resolveVaultObjectFile(objectKey)
+            if (file.exists()) check(file.delete()) { "Unable to delete encrypted vault object." }
             Unit
         }
     }

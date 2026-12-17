@@ -1,10 +1,18 @@
-# Security Incident Response & Data Compromise Playbook
+# Incident Response
 
-1. **Suspected Device Loss / Unauthorised Physical Access:**
-   - Rotate S3/R2/B2 access keys and revoke OAuth drive tokens at the respective provider consoles.
-   - Re-issue WebAuthn passkeys on the replacement device and revoke stale credentials in the Cloudflare Research Gateway KV/DO registry.
-2. **POPIA Section 22 Security Compromise Assessment:**
-   - Review local `AuditEventEntity` records (exportable via **More > Reports & Exports**) to determine whether confidential client files left the device or whether encrypted cloud blobs (`AKD1`) were affected without key exposure.
-   - Notify the Information Regulator (South Africa) and affected data subjects as soon as reasonably possible if unencrypted personal information was compromised.
-3. **Suspected Signing Key Exposure:**
-   - If a release signing key is ever compromised, rotate the keystore immediately via Google Play App Signing upgrade key procedures (do not reuse compromised credentials).
+Development-stage procedure only; no SOC, pager, incident alerting or automated revocation integration is verified.
+
+## Suspected credential/repository exposure
+1. Restrict repository access after confirming the owner's intended visibility.
+2. Revoke affected GitHub PATs, Cloudflare tokens, provider API keys and OAuth refresh tokens at their issuing services.
+3. Preserve commit SHAs, workflow run IDs, audit logs and timestamps. Removing a secret from the current tree does not remove it from Git history.
+4. Scan all branches and history, rotate affected credentials, rebuild from reviewed code and verify release signing identity.
+5. Do not casually replace the Android app signing key; that can break update compatibility.
+
+## Suspected client-data exposure
+Disable remote research/cloud routes, preserve device/log evidence, identify affected matters and recipients, and follow the practice's Information Officer, client-notification, regulator and professional-confidentiality procedures.
+
+## Vault/key failure
+Do not clear app data, uninstall or reset Android Keystore. Preserve database/vault files and the original device. Portable recovery is not implemented; Keystore-key loss may be unrecoverable.
+
+A named incident owner, contact tree, notification matrix and recovery drill must be approved before production.

@@ -2,9 +2,11 @@ package com.askdube
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkManager
 import com.askdube.core.ai.InferenceStatusSnapshot
 import com.askdube.core.ai.InferenceStreamEvent
 import com.askdube.core.common.DateTimeUtils
@@ -60,7 +62,11 @@ import com.askdube.core.security.KeystoreStatus
 import com.askdube.core.security.PasskeyCredentialManager
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
+import com.askdube.core.update.AppUpdateInstallOutcome
+import com.askdube.core.update.AppUpdateManager
+import com.askdube.core.update.AppUpdateManifest
 import com.askdube.core.work.CloudSyncWorker
+import com.askdube.core.work.DocumentIngestionWorker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -72,6 +78,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -89,6 +96,14 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     private val db = app.database
     private val prefsRepo = app.preferencesRepository
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val appUpdateManager = AppUpdateManager(app, BuildConfig.UPDATE_MANIFEST_URL)
+    private val updatePreferences = app.getSharedPreferences(AppUpdateManager.UPDATE_PREFERENCES_NAME, Application.MODE_PRIVATE)
+    private var updateCheckJob: Job? = null
+    private val _availableUpdate = MutableStateFlow<AppUpdateManifest?>(null)
+    val availableUpdate: StateFlow<AppUpdateManifest?> = _availableUpdate.asStateFlow()
+    private val _isUpdateInstalling = MutableStateFlow(false)
+    val isUpdateInstalling: StateFlow<Boolean> = _isUpdateInstalling.asStateFlow()
 
     val preferences: StateFlow<UserPreferences> = prefsRepo.preferences.stateIn(
         viewModelScope,
@@ -279,6 +294,69 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
             val timeoutMs = prefs.lockTimeoutMinutes.toLong() * 60_000L
             if (elapsedMs >= timeoutMs) {
                 _isLocked.value = true
+            }
+        }
+        if (prefs.onboardingCompleted) checkForAppUpdate()
+    }
+
+    fun checkForAppUpdate() {
+        if (BuildConfig.UPDATE_MANIFEST_URL.isBlank() || updateCheckJob?.isActive == true) return
+        updateCheckJob = viewModelScope.launch {
+            runCatching { appUpdateManager.checkForUpdate() }
+                .onSuccess { update ->
+                    if (update != null) {
+                        val dismissedVersion = updatePreferences.getInt(AppUpdateManager.DISMISSED_VERSION_CODE_KEY, 0)
+                        if (update.versionCode > dismissedVersion) {
+                            _availableUpdate.value = update
+                        }
+                    }
+                }
+        }
+    }
+
+    fun dismissAppUpdate() {
+        _availableUpdate.value?.let { update ->
+            updatePreferences.edit().putInt(AppUpdateManager.DISMISSED_VERSION_CODE_KEY, update.versionCode).apply()
+        }
+        _availableUpdate.value = null
+    }
+
+    fun installAppUpdate() {
+        _availableUpdate.value?.let(::performUpdateInstall)
+    }
+
+    fun installLatestUpdate(expectedVersionCode: Int? = null) {
+        if (_isUpdateInstalling.value) return
+        viewModelScope.launch {
+            val update = runCatching { appUpdateManager.checkForUpdate() }.getOrNull()
+            if (update == null || (expectedVersionCode != null && update.versionCode < expectedVersionCode)) {
+                _snackbarMessages.emit("That AskDube update is no longer available. Check for the latest version again.")
+                return@launch
+            }
+            _availableUpdate.value = update
+            performUpdateInstall(update)
+        }
+    }
+
+    private fun performUpdateInstall(update: AppUpdateManifest) {
+        if (_isUpdateInstalling.value) return
+        viewModelScope.launch {
+            _isUpdateInstalling.value = true
+            try {
+                appUpdateManager.downloadAndLaunchInstaller(update)
+                    .onSuccess { outcome ->
+                        when (outcome) {
+                            AppUpdateInstallOutcome.INSTALLER_LAUNCHED ->
+                                _snackbarMessages.emit("APK downloaded and verified. Complete the update in Android's installer.")
+                            AppUpdateInstallOutcome.INSTALL_PERMISSION_REQUIRED ->
+                                _snackbarMessages.emit("Allow AskDube to install updates in Android settings, then tap Update now again.")
+                        }
+                    }
+                    .onFailure { error ->
+                        _snackbarMessages.emit("Update blocked: ${error.message ?: "download or verification failed"}.")
+                    }
+            } finally {
+                _isUpdateInstalling.value = false
             }
         }
     }
@@ -616,20 +694,40 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
             _isImportInProgress.value = true
             var successCount = 0
             var failCount = 0
-            for (uri in uris) {
-                val res = app.documentIngestionService.importFromUri(
-                    uri = uri,
-                    matterId = matterId,
-                    confidentiality = confidentiality,
-                    pinOffline = pinOffline
-                )
-                if (res.isSuccess) successCount++ else failCount++
+            try {
+                val workIds = mutableListOf<java.util.UUID>()
+                for (uri in uris) {
+                    val permission = runCatching {
+                        app.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                    if (permission.isFailure) {
+                        failCount++
+                        continue
+                    }
+                    workIds += DocumentIngestionWorker.enqueue(
+                        context = app,
+                        uri = uri,
+                        matterId = matterId,
+                        confidentiality = confidentiality,
+                        pinOffline = pinOffline
+                    )
+                }
+
+                val workManager = WorkManager.getInstance(app)
+                for (workId in workIds) {
+                    val info = workManager.getWorkInfoByIdFlow(workId).first { it?.state?.isFinished == true }
+                    if (info?.state == androidx.work.WorkInfo.State.SUCCEEDED) successCount++ else failCount++
+                }
+            } finally {
+                _isImportInProgress.value = false
             }
-            _isImportInProgress.value = false
             emitMessage(
                 when {
-                    failCount == 0 -> "Imported $successCount document(s) into local vault."
-                    successCount == 0 -> "Import failed for $failCount file(s)."
+                    failCount == 0 && successCount > 0 -> "Imported $successCount document(s) into the encrypted local vault."
+                    successCount == 0 -> "Import failed for $failCount file(s). Re-select files if the system document permission was unavailable."
                     else -> "Imported $successCount file(s); $failCount failed."
                 }
             )
@@ -706,31 +804,9 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun queueCloudUpload(doc: DocumentEntity, provider: CloudProviderEntity) {
         viewModelScope.launch {
-            if (provider.connectionStatus == "Not configured" || provider.encryptedConfigJson.isBlank()) {
-                emitMessage("Configure ${provider.displayName} under Cloud Connections first.")
-                return@launch
-            }
-            val jobId = CloudSyncWorker.enqueueUpload(
-                context = app,
-                documentId = doc.id,
-                providerId = provider.providerId,
-                wifiOnly = provider.wifiOnlySync
+            emitMessage(
+                "Cloud backup for '${doc.fileName}' to ${provider.displayName} is disabled until local vault encryption and portable recovery are complete and verified."
             )
-            val now = DateTimeUtils.nowMillis()
-            db.draftingAndResearchDao().upsertSyncJob(
-                SyncJobEntity(
-                    id = jobId,
-                    documentId = doc.id,
-                    matterId = doc.matterId,
-                    providerId = provider.providerId,
-                    operationType = "ENCRYPTED_UPLOAD",
-                    status = SyncJobStatus.PENDING.name,
-                    totalBytes = doc.sizeBytes,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            )
-            emitMessage("Queued encrypted backup of '${doc.fileName}' to ${provider.displayName}.")
         }
     }
 
