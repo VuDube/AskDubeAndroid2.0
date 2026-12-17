@@ -1,0 +1,49 @@
+name: Bootstrap locked gateway dependencies (one-time)
+
+on:
+  push:
+    branches:
+      - codex/askdube-integration-2026-12-16
+    paths:
+      - .github/workflows/bootstrap-gateway-lock.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: askdube-bootstrap-gateway-lock
+  cancel-in-progress: false
+
+jobs:
+  generate-and-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the integration branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # pinned release
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Set up Node.js 22.18
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # pinned release
+        with:
+          node-version: "22.18"
+
+      - name: Generate npm v3 lockfile and verify clean installation
+        working-directory: backend/research-gateway
+        run: |
+          set -euo pipefail
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Commit the generated lockfile without secrets
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- backend/research-gateway/package-lock.json; then
+            echo "No lockfile change is required."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backend/research-gateway/package-lock.json
+          git commit -m "build: commit reproducible research gateway lockfile"
+          git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
