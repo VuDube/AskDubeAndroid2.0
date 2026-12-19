@@ -25,21 +25,23 @@ Do not change the adapter flag or report `READY` until actual model initialisati
 
 ## 3. Cactus integration research update — 2026-12-19
 
-The previously referenced standalone `cactus-compute/cactus-kotlin` repository is archived (read-only since 24 July 2026). Do not use that archived wrapper as the production dependency.
+The previously referenced standalone `cactus-compute/cactus-kotlin` repository is archived (read-only since 24 July 2026). Do not use its old Maven AAR (`com.cactuscompute:cactus:1.4.1-beta`) as the production dependency.
 
-The maintained `cactus-compute/engine` repository documents an Android source-build route and a Kotlin binding that maps to its C FFI:
+The current Cactus documentation describes a source-based Android integration split across two maintained repositories:
 
-- `cactus build --android`
-- output: `android/libcactus_engine.so` and `android/libcactus_engine.a`
-- copy the shared library to `app/src/main/jniLibs/arm64-v8a/`
-- Kotlin examples import `com.cactus.*` and call `cactusInit`, `cactusComplete` and `cactusDestroy`
-- the underlying C API exposes `cactus_init`, `cactus_complete`, `cactus_stop` and `cactus_destroy`
+- `cactus-compute/engine` provides the Cactus Engine native runtime and the `cactus build --android` build route.
+- `cactus-compute/cactus` provides the maintained raw Kotlin bindings under `bindings/kotlin/`, including `Cactus.kt` and `CactusCallbacks.kt`.
+- The Android native output is `libcactus_engine.so`, copied to `app/src/main/jniLibs/arm64-v8a/`.
+- The Kotlin bridge uses the `com.cactus.CactusJNI` JNI surface and maps to the C FFI. Documented entry points include `nativeInit`, `nativeComplete`, and `nativeDestroy`; the higher-level Kotlin API includes `cactusInit`, `cactusComplete`, and `cactusDestroy`.
 
-The source probe now targets Android's load name `cactus_engine`. That only confirms that the shared library can be loaded; it does not prove that the maintained Kotlin binding is included, that its ABI matches the native library, that a model loads, or that inference works.
+The native build repository, Kotlin binding source and model bundle must be pinned as one tested compatibility set. Do not combine an arbitrary Kotlin source revision with a different native engine revision.
 
-The archived standalone wrapper has a public issue reporting a model-weight/runtime mismatch for an older Android AAR. The maintained engine's compatibility documentation separately explains that breaking weight-format changes require matching model weight tags. The correct rule is to select the latest model weight tag that is not newer than the pinned engine runtime. The older AAR issue is a warning, not proof that the current engine is affected.
+The source probe now targets Android's load name `cactus_engine`. That only confirms that the shared library can be loaded; it does not prove that the Kotlin binding's JNI symbols match, that a model loads, or that inference works.
+
+The archived standalone wrapper has a public issue reporting a model-weight/runtime mismatch for an older Android AAR. The maintained engine's compatibility documentation separately explains that breaking weight-format changes require matching model weight tags. The correct rule is to select the latest model weight tag that is not newer than the pinned engine runtime. The older AAR issue is a warning, not proof that the current source-based engine is affected.
 
 The current engine documentation describes a pre-built runtime bundle as CQ weights plus a serialized graph and manifest. `cactus_init()` loads the model directory. Do not assume a loose weight ZIP is a complete runtime bundle.
+
 
 ### Qwen3-0.6B artifact candidates
 
