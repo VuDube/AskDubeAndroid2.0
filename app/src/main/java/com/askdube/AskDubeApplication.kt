@@ -103,6 +103,11 @@ class AskDubeApplication : Application() {
                     auditDao = openedDatabase.draftingAndResearchDao()
                 )
 
+                // Load and verify the prompt pack independently of workspace startup.
+                // A failed integrity check disables legal AI workflows; it never loads
+                // an in-memory fallback or prevents access to the encrypted local vault.
+                runCatching { SkillRegistry.loadFromAssets(this@AskDubeApplication) }
+
                 runCatching {
                     val existingProviders = openedDatabase.draftingAndResearchDao().observeCloudProviders().first()
                     if (existingProviders.isEmpty()) {
