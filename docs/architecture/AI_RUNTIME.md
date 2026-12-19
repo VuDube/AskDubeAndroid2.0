@@ -51,7 +51,7 @@ The official `Cactus-Compute/Qwen3-0.6B` model repository has an Apache-2.0 mode
 
 It also records an INT8 ZIP of 601,636,673 bytes. This is a concrete candidate artifact record, but it is **not yet approved for deployment**: its exact compatibility with the pinned Android engine revision, expected directory layout, serialized graph and current runtime manifest has not been demonstrated.
 
-The separate `Cactus-Compute/Qwen3-0.6B-cq` repository contains multiple level archives. Their names and sizes alone do not prove which archive is the required CQ4 runtime bundle. Do not select one by assumption.
+The separate `Cactus-Compute/Qwen3-0.6B-cq` repository contains multiple level archives. Its `L4.zip` candidate is 371 MB with SHA-256 `fbe3d139b76257ef7ce06f31d140a8cc5d6334103b773820ee305fb59f922886`. The repository currently has no model card, and its public file listing does not establish that `L4` means four-bit quantisation or that the ZIP is a complete runtime bundle. Treat it only as a pinned candidate for inspection; do not select it by assumption.
 
 ### Maintained Cactus capabilities
 
