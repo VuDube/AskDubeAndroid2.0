@@ -1,0 +1,111 @@
+package com.askdube
+
+import android.content.Context
+import androidx.room3.Dao
+import androidx.room3.Database
+import androidx.room3.Entity
+import androidx.room3.Fts5
+import androidx.room3.Insert
+import androidx.room3.PrimaryKey
+import androidx.room3.Query
+import androidx.room3.Room
+import androidx.room3.RoomDatabase
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.runBlocking
+import net.zetetic.database.sqlcipher.SQLCipherDriver
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/**
+ * Isolated compatibility proof: Room 3 @Fts5 using SQLCipher's SQLiteDriver.
+ *
+ * This is intentionally separate from AskDubeDatabase (Room 2). It does not
+ * migrate or replace the production database. Production migration is blocked
+ * until this proof and the data-preservation migration tests pass.
+ */
+@Fts5
+@Entity(tableName = "room3_fts5_probe")
+data class Room3Fts5ProbeEntity(
+    @PrimaryKey
+    val rowid: Long,
+    val content: String
+)
+
+@Dao
+interface Room3Fts5ProbeDao {
+    @Insert
+    suspend fun insert(entity: Room3Fts5ProbeEntity)
+
+    @Query("SELECT * FROM room3_fts5_probe WHERE room3_fts5_probe MATCH :query")
+    suspend fun search(query: String): List<Room3Fts5ProbeEntity>
+}
+
+@Database(
+    entities = [Room3Fts5ProbeEntity::class],
+    version = 1,
+    exportSchema = false
+)
+abstract class Room3Fts5ProofDatabase : RoomDatabase() {
+    abstract fun probeDao(): Room3Fts5ProbeDao
+}
+
+@RunWith(AndroidJUnit4::class)
+class Room3SqlCipherFts5CompatibilityTest {
+
+    @Test
+    fun room3Fts5WorksInsideAnEncryptedSqlCipherDatabaseAndAfterReopen() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val databaseName = "room3_sqlcipher_fts5_compatibility.db"
+        context.deleteDatabase(databaseName)
+        val databaseFile = context.getDatabasePath(databaseName)
+        val passphrase = ByteArray(32) { (it + 41).toByte() }
+        System.loadLibrary("sqlcipher")
+
+        fun openDatabase(): Room3Fts5ProofDatabase {
+            val driver = SQLCipherDriver(passphrase.copyOf(), null, null)
+            return Room.databaseBuilder(
+                context,
+                Room3Fts5ProofDatabase::class.java,
+                databaseFile.absolutePath
+            )
+                .setDriver(driver)
+                .build()
+        }
+
+        var database: Room3Fts5ProofDatabase? = null
+        try {
+            database = openDatabase()
+            database.probeDao().insert(
+                Room3Fts5ProbeEntity(
+                    rowid = 1L,
+                    content = "Confidential South African legal authority and privileged matter evidence"
+                )
+            )
+            val firstSearch = database.probeDao().search("privileged")
+            assertEquals(1, firstSearch.size)
+            assertEquals(1L, firstSearch.single().rowid)
+
+            database.close()
+            database = null
+
+            assertFalse(
+                "Room 3 + SQLCipher must not leave a plaintext SQLite database header.",
+                databaseFile.readBytes().take(16).toByteArray()
+                    .contentEquals("SQLite format 3\u0000".toByteArray(Charsets.US_ASCII))
+            )
+
+            database = openDatabase()
+            val reopenedSearch = database.probeDao().search("authority")
+            assertEquals(1, reopenedSearch.size)
+            assertEquals(1L, reopenedSearch.single().rowid)
+        } finally {
+            database?.close()
+            passphrase.fill(0)
+            context.deleteDatabase(databaseName)
+        }
+    }
+}
