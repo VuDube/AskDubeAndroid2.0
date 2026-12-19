@@ -42,7 +42,7 @@ enum class ModelLifecycleState {
 data class ModelDescriptor(
     val modelId: String = "Qwen3-0.6B",
     val pinnedRevision: String = "UNRESOLVED — exact Cactus-compatible model revision not pinned",
-    val runtimeName: String = "Cactus Compute Android SDK (ARM64 JNI)",
+    val runtimeName: String = "Cactus Engine native Android build (ARM64 JNI)",
     val quantisation: String = "UNVERIFIED — final Cactus model quantisation pending",
     val approxSizeBytes: Long = 0L,
     val minRamBytes: Long = 1_200_000_000L,
@@ -87,7 +87,7 @@ object CactusNativeBridge {
 
     fun isNativeLibraryBundled(): Boolean {
         return runCatching {
-            System.loadLibrary("cactus")
+            System.loadLibrary("cactus_engine")
             true
         }.getOrDefault(false)
     }
@@ -139,12 +139,12 @@ class LocalInferenceManager(
             ModelLifecycleState.CONFIGURATION_UNAVAILABLE ->
                 "Device ABI (${telemetry.supportedAbis.joinToString()}) is not ARM64; Cactus ARM64 inference unavailable."
             ModelLifecycleState.READY ->
-                "Model loaded in RAM (${DateTimeUtils.formatBytes(modelFile.length())}) • Cactus JNI active."
+                "Model loaded in RAM (${DateTimeUtils.formatBytes(modelFile.length())}) • Cactus Engine native library active."
             ModelLifecycleState.INSTALLED -> when {
                 !nativeBundled ->
-                    "Model artifact present (${DateTimeUtils.formatBytes(modelFile.length())}), awaiting Cactus Compute native AAR/JNI library integration."
+                    "Model artifact present (${DateTimeUtils.formatBytes(modelFile.length())}), awaiting Cactus Engine native library integration."
                 !CactusNativeBridge.isInferenceAdapterIntegrated ->
-                    "Cactus JNI library detected, but the model-loading and inference adapter is not integrated. Neural inference remains disabled."
+                    "Cactus Engine native library detected, but the model-loading and inference adapter is not integrated. Neural inference remains disabled."
                 else ->
                     "Model artifact present (${DateTimeUtils.formatBytes(modelFile.length())}). Runtime integration is available."
             }
