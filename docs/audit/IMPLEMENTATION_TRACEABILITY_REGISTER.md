@@ -100,3 +100,39 @@ This register supplements, and does not replace or weaken, `AGENTS.md`, `AskDube
 ## Completion rule
 
 Do not mark a row **Verified** solely because a source file, screen, workflow, descriptor, artifact or test exists. Record the exact commit, workflow/run or device, test result and evidence. A failed or infrastructure-blocked run is not a pass. Do not release or claim product completion while any P0 gate is open. Legal accuracy and client acceptance require qualified South African practitioner review; this engineering register cannot substitute for it.
+
+
+---
+
+## Execution evidence update — 19 December 2026
+
+This addendum records changes made during the controlled implementation session. It does not change the acceptance criteria above and does not mark any product capability as accepted.
+
+### Canonical branch changes
+
+| Commit | Change | Evidence status |
+|---|---|---|
+| `56d806cfad23defd649adb4526c1d9a9cfc47981` | Separate secret-pattern scanning from Android tests; add token boundaries to prevent base64 substring false positives | Committed |
+| `2039de414dff0de3b279f8216b399409cf29997b` | Explicitly disable unavailable Linux KVM acceleration in Android emulator workflow; increase boot/job timeouts and preserve logcat | Committed; rerun pending |
+| `2670b271461bedcf53c78ac12d77aa732a08b94c` | Correct Cactus runtime research baseline; document archived Kotlin wrapper and maintained native Engine route | Committed; research record only |
+| `d92062617696c6ef82e6b6a34f162f89555cda14` | Add Room 3.0.3 runtime/compiler version-catalog entries for isolated compatibility testing | Committed; not production migration |
+| `d79f815e86505f0fef6395e76999f0e2c0bdee01` | Wire Room 3 KSP instrumentation-test dependencies without replacing Room 2 production database | Committed; compile validation pending |
+| `743e3e26c2550664884e9690289c6059024d1743` | Add Room 3 + SQLCipherDriver + FTS5 encryption/reopen instrumentation proof | Committed; test execution pending |
+| `97cf42bb0b4d5eefc12bd6db80f2c6797094748e` | Add immutable Gitleaks v3 full-history scan with full Git checkout | Committed |
+
+### Verified workflow evidence
+
+- Run `50518113545`: working-tree credential-pattern scan passed; full-history Gitleaks scan passed; Cloudflare Research Gateway tests passed.
+- The Android JVM/Robolectric job initially failed before tests ran because Gradle could not resolve the Kotlin Compose plugin marker. The failed job was retried on the same commit; the retry is in progress. This is currently classified as a dependency-resolution/infrastructure failure, not a Kotlin source-test failure.
+- Run `50518113468`: JavaScript/TypeScript CodeQL job passed; Kotlin/Java CodeQL job was still running at the time of this update.
+- Run `50518113483`: Android instrumentation workflow was queued; no successful test result had been established at the time of this update.
+
+### Outstanding acceptance status
+
+- The Room 3 proof has not yet passed compilation or Android instrumentation. It is not a production Room migration.
+- The emulator software-acceleration correction has not yet produced a completed instrumentation result.
+- No Android debug or release APK has been verified by the current revision.
+- No production signing identity, OAuth account, WebAuthn relying party, cloud provider account, Cloudflare deployment, or physical Redmi 15C acceptance has been verified in this session.
+- No requirement in the 16-item product acceptance register is promoted to accepted by this addendum.
+
+All subsequent status changes must be supported by the corresponding commit and completed test/device evidence.
