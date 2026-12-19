@@ -178,7 +178,7 @@ object SkillRegistry {
             path.isNotBlank() &&
                 !path.startsWith("/") &&
                 !path.contains("..") &&
-                !path.contains('\\\\')
+                !path.contains('\\')
         ) { "Invalid prompt asset path." }
     }
 
