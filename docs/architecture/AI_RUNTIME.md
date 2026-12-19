@@ -25,25 +25,61 @@ Do not change the adapter flag or report `READY` until actual model initialisati
 
 ## 3. Cactus integration research update — 2026-12-19
 
-The previously referenced `cactus-compute/cactus-kotlin` repository is archived (read-only since 24 July 2026). Its README documents the older `com.cactuscompute:cactus:1.4.1-beta` library. Do not select that archived wrapper as the production integration without an explicit compatibility and maintenance decision.
+The previously referenced standalone `cactus-compute/cactus-kotlin` repository is archived (read-only since 24 July 2026). Do not use that archived wrapper as the production dependency.
 
-A public issue against the published `cactus-android` AAR 1.4.3-beta reports a mismatch between the shipped runtime and currently published Cactus weight tensor formats. The issue was open at the time of this review. This report is a compatibility warning, not proof that every later engine build is affected.
-
-The maintained `cactus-compute/engine` repository documents an Android source-build route:
+The maintained `cactus-compute/engine` repository documents an Android source-build route and a Kotlin binding that maps to its C FFI:
 
 - `cactus build --android`
-- output: `libcactus_engine.so` and a static library
-- C FFI entry points include `cactus_init`, `cactus_complete` and `cactus_destroy`
-- the Android example uses a model directory and a JSON chat-message payload
+- output: `android/libcactus_engine.so` and `android/libcactus_engine.a`
+- copy the shared library to `app/src/main/jniLibs/arm64-v8a/`
+- Kotlin examples import `com.cactus.*` and call `cactusInit`, `cactusComplete` and `cactusDestroy`
+- the underlying C API exposes `cactus_init`, `cactus_complete`, `cactus_stop` and `cactus_destroy`
 
-The current engine's documented Android shared-library name is `libcactus_engine.so`, so the source probe now targets the corresponding Android load name `cactus_engine`. That probe only confirms that the shared library can be loaded; it does not prove API compatibility, model initialisation or inference. A pinned, tested native adapter is still required.
+The source probe now targets Android's load name `cactus_engine`. That only confirms that the shared library can be loaded; it does not prove that the maintained Kotlin binding is included, that its ABI matches the native library, that a model loads, or that inference works.
 
-Research references:
+The archived standalone wrapper has a public issue reporting a model-weight/runtime mismatch for an older Android AAR. The maintained engine's compatibility documentation separately explains that breaking weight-format changes require matching model weight tags. The correct rule is to select the latest model weight tag that is not newer than the pinned engine runtime. The older AAR issue is a warning, not proof that the current engine is affected.
+
+The current engine documentation describes a pre-built runtime bundle as CQ weights plus a serialized graph and manifest. `cactus_init()` loads the model directory. Do not assume a loose weight ZIP is a complete runtime bundle.
+
+### Qwen3-0.6B artifact candidates
+
+The official `Cactus-Compute/Qwen3-0.6B` model repository has an Apache-2.0 model card. Its v1.7 model revision records an INT4 ZIP of 296,900,320 bytes with SHA-256:
+
+`ef9d2f367f26a4fcdbf60f6e83d471ab8a5a53686c9b9bbdb815718f52c89f28`
+
+It also records an INT8 ZIP of 601,636,673 bytes. This is a concrete candidate artifact record, but it is **not yet approved for deployment**: its exact compatibility with the pinned Android engine revision, expected directory layout, serialized graph and current runtime manifest has not been demonstrated.
+
+The separate `Cactus-Compute/Qwen3-0.6B-cq` repository contains multiple level archives. Their names and sizes alone do not prove which archive is the required CQ4 runtime bundle. Do not select one by assumption.
+
+### Maintained Cactus capabilities
+
+- Cactus Engine is the local generation runtime.
+- Needle 3 is a separate small on-device tool-calling/structured-extraction model.
+- Whistle is a separate speech-recognition model.
+- Mirage is a separate vision model.
+
+These capabilities have distinct model weights and resource costs. They must not all be loaded concurrently or represented as part of the primary Qwen3 generator. Each requires a pinned model/runtime pair, explicit application role, licence and integrity review, and device-specific memory tests.
+
+### Local-only enforcement
+
+Cactus supports hybrid/cloud handoff. AskDube must explicitly disable it:
+
+- Set the completion option `auto_handoff` to `false` where supported by the pinned binding.
+- Do not call `cactus auth` or store a Cactus Cloud credential in the app.
+- Do not set a cloud fallback provider or confidence-triggered handoff.
+- Verify the response metadata reports `cloud_handoff=false`.
+- Test inference with network access disabled and monitor network egress.
+
+References:
 - https://github.com/cactus-compute/engine
 - https://github.com/cactus-compute/engine/blob/main/docs/finetuning.md
 - https://github.com/cactus-compute/engine/blob/main/docs/cactus_engine.md
-- https://github.com/cactus-compute/cactus-kotlin
+- https://github.com/cactus-compute/engine/blob/main/docs/compatibility.md
 - https://github.com/cactus-compute/engine/issues/795
+- https://github.com/cactus-compute/cactus-kotlin
+- https://huggingface.co/Cactus-Compute/Qwen3-0.6B
+- https://huggingface.co/Cactus-Compute/Qwen3-0.6B-cq
+
 
 ## 4. Required runtime decision and compatibility manifest
 
