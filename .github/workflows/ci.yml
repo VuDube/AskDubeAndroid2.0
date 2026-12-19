@@ -15,8 +15,10 @@ jobs:
     name: Secret and private-key pattern scan
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout full Git history
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # pinned release
+        with:
+          fetch-depth: 0
 
       # Token boundaries prevent base64 package-lock integrity values containing
       # strings such as "AIza" from being misclassified as standalone API keys.
@@ -30,6 +32,12 @@ jobs:
             echo "ERROR: Potential credential or private key detected. Review the exact match; do not suppress a genuine secret."
             exit 1
           fi
+
+      - name: Scan complete Git history with Gitleaks
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0 immutable release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
 
   android-verify-and-debug-apk:
     name: Android Unit/Robolectric Tests, Lint & Debug APK
