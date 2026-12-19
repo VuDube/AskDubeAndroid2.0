@@ -67,6 +67,7 @@ import com.askdube.core.update.AppUpdateManager
 import com.askdube.core.update.AppUpdateManifest
 import com.askdube.core.work.CloudSyncWorker
 import com.askdube.core.work.DocumentIngestionWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -961,6 +962,12 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emitMessage(
+                    "Local analysis was not produced because required verified prompt assets or a local inference component are unavailable. No answer was generated."
+                )
             } finally {
                 _isGenerating.value = false
             }
