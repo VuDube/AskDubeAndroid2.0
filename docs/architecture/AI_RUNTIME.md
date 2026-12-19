@@ -36,7 +36,7 @@ The maintained `cactus-compute/engine` repository documents an Android source-bu
 - C FFI entry points include `cactus_init`, `cactus_complete` and `cactus_destroy`
 - the Android example uses a model directory and a JSON chat-message payload
 
-The current engine's documented Android shared-library name is `libcactus_engine.so`, not the existing probe's assumed `libcactus.so`. The current application probe is therefore not an integration test and must be replaced by a verified adapter.
+The current engine's documented Android shared-library name is `libcactus_engine.so`, so the source probe now targets the corresponding Android load name `cactus_engine`. That probe only confirms that the shared library can be loaded; it does not prove API compatibility, model initialisation or inference. A pinned, tested native adapter is still required.
 
 Research references:
 - https://github.com/cactus-compute/engine
