@@ -51,57 +51,135 @@ data class LoadedPromptPack(
 )
 
 object SkillRegistry {
-    const val promptPackVersion = "za-legal-core-v1.1.0"
     private val json = Json { ignoreUnknownKeys = true }
 
     @Volatile
     private var cachedPack: LoadedPromptPack? = null
 
+    @Volatile
+    private var loadFailure: String? = null
+
     fun loadFromAssets(context: Context): LoadedPromptPack {
         cachedPack?.let { return it }
         return synchronized(this) {
             cachedPack?.let { return it }
-            val loaded = runCatching {
-                val manifestRaw = context.assets.open("prompts/manifest.json").bufferedReader().use { it.readText() }
+            try {
+                val integrity = readIntegrityManifest(context)
+                val manifestBytes = readVerifiedAsset(context, integrity, "manifest.json")
+                val manifestRaw = manifestBytes.toString(Charsets.UTF_8)
                 val manifest = json.decodeFromString<PromptPackManifest>(manifestRaw)
-                val sha = KeystoreCryptoManager.sha256(manifestRaw.toByteArray(Charsets.UTF_8))
-                val systemPrompt = buildString {
-                    manifest.systemPrompts.forEach { ref ->
-                        runCatching {
-                            context.assets.open("prompts/${ref.path}").bufferedReader().use { appendLine(it.readText()) }
-                            appendLine()
-                        }
-                    }
-                    manifest.policies.forEach { ref ->
-                        runCatching {
-                            context.assets.open("prompts/${ref.path}").bufferedReader().use { appendLine(it.readText()) }
-                            appendLine()
-                        }
-                    }
-                }.trim()
-                val normalizedSkills = manifest.skills.map(::markExecutionUnverified)
-                LoadedPromptPack(
-                    manifest = manifest.copy(skills = normalizedSkills),
-                    manifestSha256 = sha,
-                    systemPromptText = systemPrompt,
+
+                require(manifest.packId == "askdube-za-legal-core") {
+                    "Unexpected prompt pack identity."
+                }
+                require(manifest.jurisdiction == "Republic of South Africa") {
+                    "The prompt pack jurisdiction does not match AskDube's configured jurisdiction."
+                }
+                require(manifest.version.isNotBlank()) { "The prompt pack version is missing." }
+                require(manifest.systemPrompts.isNotEmpty() && manifest.policies.isNotEmpty()) {
+                    "Required system prompts or policies are missing."
+                }
+                require(manifest.schemas.isNotEmpty() && manifest.skills.isNotEmpty()) {
+                    "Required schemas or skill descriptors are missing."
+                }
+                require(manifest.skills.map { it.skillId }.distinct().size == manifest.skills.size) {
+                    "Duplicate skill identifiers were found."
+                }
+
+                val refs = manifest.systemPrompts + manifest.policies + manifest.schemas
+                require(refs.all { it.id.isNotBlank() && it.path.isNotBlank() && it.version.isNotBlank() }) {
+                    "A prompt asset reference is incomplete."
+                }
+                require(refs.map { it.path }.distinct().size == refs.size) {
+                    "Duplicate prompt asset paths were found."
+                }
+
+                val verifiedText = refs.associate { ref ->
+                    val bytes = readVerifiedAsset(context, integrity, ref.path)
+                    ref.path to bytes.toString(Charsets.UTF_8)
+                }
+
+                manifest.schemas.forEach { ref ->
+                    json.parseToJsonElement(verifiedText.getValue(ref.path))
+                }
+                val schemaIds = manifest.schemas.map { it.id }.toSet()
+                require(manifest.skills.all { it.schemaId.isNotBlank() && it.schemaId in schemaIds }) {
+                    "A skill references a missing or unversioned output schema."
+                }
+
+                val systemPromptText = (manifest.systemPrompts + manifest.policies)
+                    .joinToString(separator = "\n\n") { ref -> verifiedText.getValue(ref.path) }
+                    .trim()
+                require(systemPromptText.isNotBlank()) { "The verified system prompt is empty." }
+
+                val loaded = LoadedPromptPack(
+                    manifest = manifest.copy(skills = manifest.skills.map(::markExecutionUnverified)),
+                    manifestSha256 = KeystoreCryptoManager.sha256(manifestBytes),
+                    systemPromptText = systemPromptText,
                     loadedFromAssets = true
                 )
-            }.getOrElse {
-                LoadedPromptPack(
-                    manifest = PromptPackManifest(
-                        packId = "askdube-za-legal-core",
-                        version = promptPackVersion,
-                        jurisdiction = "Republic of South Africa",
-                        skills = defaultSkills.map(::markExecutionUnverified)
-                    ),
-                    manifestSha256 = "fallback-in-memory",
-                    systemPromptText = "AskDube South African Legal System Prompt (fallback).",
-                    loadedFromAssets = false
+                cachedPack = loaded
+                loadFailure = null
+                loaded
+            } catch (failure: Exception) {
+                loadFailure = "Prompt pack unavailable — integrity verification failed"
+                throw IllegalStateException(
+                    "AskDube's required prompt pack failed integrity verification. No fallback prompt or skill registry will be used.",
+                    failure
                 )
             }
-            cachedPack = loaded
-            loaded
         }
+    }
+
+    private fun readIntegrityManifest(context: Context): Map<String, String> {
+        val raw = context.assets.open("prompts/asset-integrity.sha256")
+            .bufferedReader(Charsets.UTF_8)
+            .use { it.readText() }
+        val hashes = linkedMapOf<String, String>()
+        raw.lineSequence()
+            .filter { it.isNotBlank() }
+            .forEach { line ->
+                val separator = line.indexOf("  ")
+                require(separator == 64) { "Malformed prompt integrity manifest entry." }
+                val hash = line.substring(0, separator)
+                val path = line.substring(separator + 2)
+                require(hash.matches(Regex("(?i)^[a-f0-9]{64}$"))) {
+                    "Malformed prompt asset SHA-256."
+                }
+                validateAssetPath(path)
+                require(hashes.put(path, hash.lowercase()) == null) {
+                    "Duplicate prompt integrity manifest path."
+                }
+            }
+        require(hashes.isNotEmpty() && "manifest.json" in hashes) {
+            "Prompt integrity manifest is empty or does not cover manifest.json."
+        }
+        return hashes
+    }
+
+    private fun readVerifiedAsset(
+        context: Context,
+        integrity: Map<String, String>,
+        relativePath: String
+    ): ByteArray {
+        validateAssetPath(relativePath)
+        val expectedHash = integrity[relativePath]
+            ?: error("Prompt asset is not covered by the integrity manifest: $relativePath")
+        val bytes = context.assets.open("prompts/$relativePath").use { it.readBytes() }
+        val actualHash = KeystoreCryptoManager.sha256(bytes)
+        check(actualHash.equals(expectedHash, ignoreCase = true)) {
+            "Prompt asset SHA-256 mismatch: $relativePath"
+        }
+        return bytes
+    }
+
+    private fun validateAssetPath(path: String) {
+        require(
+            path.isNotBlank() &&
+                !path.startsWith("/") &&
+                !path.contains("..") &&
+                !path.contains('\\\\')
+        ) { "Invalid prompt asset path." }
     }
 
     fun parseManifestJson(rawJson: String): PromptPackManifest = json.decodeFromString(rawJson)
@@ -116,179 +194,6 @@ object SkillRegistry {
     fun currentPackVersion(): String = cachedPack?.manifest?.version ?: promptPackVersion
 
     fun currentPackHash(): String = cachedPack?.manifestSha256 ?: "unloaded"
-
-    private val defaultSkills: List<SkillDescriptor> = listOf(
-        SkillDescriptor(
-            skillId = "legal.research",
-            slug = "legal-research",
-            name = "Legal Research",
-            purpose = "Issue framing, primary SA authority search, and source verification",
-            version = "1.1.0",
-            status = "Active (Deterministic + De-identified Research)",
-            requiredInputs = "Legal question, jurisdiction, date scope",
-            expectedOutput = "Structured 12-part SA legal answer + authority links"
-        ),
-        SkillDescriptor(
-            skillId = "legislation.analysis",
-            slug = "legislation-analysis",
-            name = "Legislation Analysis",
-            purpose = "Analyse SA Acts, sections, commencement, and amendments",
-            version = "1.1.0",
-            status = "Active (Rule Engine + Retrieval)",
-            requiredInputs = "Act title/number or statutory text",
-            expectedOutput = "Statutory breakdown with currency tag"
-        ),
-        SkillDescriptor(
-            skillId = "judgment.analysis",
-            slug = "judgment-analysis",
-            name = "Judgment Analysis",
-            purpose = "Distinguish ratio decidendi, obiter dicta, and pinpoint paragraphs",
-            version = "1.1.0",
-            status = "Active (Local RAG + Rule Engine)",
-            requiredInputs = "Judgment text or local indexed case",
-            expectedOutput = "Structured case brief"
-        ),
-        SkillDescriptor(
-            skillId = "matter.intake",
-            slug = "matter-intake",
-            name = "Matter Intake",
-            purpose = "Capture criminal or civil matter metadata and confidentiality boundaries",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "Matter title, type, confidentiality class",
-            expectedOutput = "Persisted MatterEntity + audit record"
-        ),
-        SkillDescriptor(
-            skillId = "document.analysis",
-            slug = "document-analysis",
-            name = "Document Analysis",
-            purpose = "Classify imported documents, provenance, passages, and extraction warnings",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "Imported DocumentEntity chunks",
-            expectedOutput = "Document dossier + warning flags"
-        ),
-        SkillDescriptor(
-            skillId = "forensics.document_audit",
-            slug = "forensic-audit",
-            name = "Forensic Document Audit",
-            purpose = "Multi-document audit: chronology, evidence, obligations, ZAR financials, admissions & contradictions",
-            version = "1.1.0",
-            status = "Active (On-Device Deterministic Engine)",
-            requiredInputs = "Matter ID + indexed documents",
-            expectedOutput = "Audit findings + review queue"
-        ),
-        SkillDescriptor(
-            skillId = "forensics.chronology",
-            slug = "chronology",
-            name = "Chronology Builder",
-            purpose = "Extract exact/approximate dates with document page & paragraph locators",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "Indexed matter chunks",
-            expectedOutput = "Chronological event register"
-        ),
-        SkillDescriptor(
-            skillId = "forensics.party_authority_map",
-            slug = "party-authority-map",
-            name = "Party & Authority Map",
-            purpose = "Map parties, legal roles, and cited primary authorities without inventing relationships",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "Matter documents and party list",
-            expectedOutput = "Categorised Party & Authority registers"
-        ),
-        SkillDescriptor(
-            skillId = "forensics.obligation_register",
-            slug = "obligation-register",
-            name = "Obligation & Deadline Register",
-            purpose = "Extract contractual, statutory, and court-ordered obligations and due dates",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "Contracts, orders, notices",
-            expectedOutput = "Structured ObligationEntity list"
-        ),
-        SkillDescriptor(
-            skillId = "forensics.financial",
-            slug = "financial-reconciliation",
-            name = "Financial Reconciliation (ZAR)",
-            purpose = "Decimal-safe BigDecimal ZAR debit/credit extraction and discrepancy flagging",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "Invoices, statements, contracts",
-            expectedOutput = "ZAR financial schedule"
-        ),
-        SkillDescriptor(
-            skillId = "forensics.admissions_denials",
-            slug = "admissions-denials",
-            name = "Admissions, Denials & Communications",
-            purpose = "Surface explicit admissions, denials, and settlement privilege flags",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "Pleadings, affidavits, correspondence",
-            expectedOutput = "Admissions/Denials review register"
-        ),
-        SkillDescriptor(
-            skillId = "forensics.contradictions",
-            slug = "contradiction-analysis",
-            name = "Contradiction Matrix",
-            purpose = "Surface conflicting figures/dates across sources with neutral alternative explanations",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "2+ matter documents",
-            expectedOutput = "Contradiction matrix with alternatives"
-        ),
-        SkillDescriptor(
-            skillId = "litigation.criminal",
-            slug = "criminal-litigation",
-            name = "Criminal Litigation Analysis",
-            purpose = "Charge elements, CPA s60 bail factors, Schedule 1/5/6 onus, and s35 objections",
-            version = "1.1.0",
-            status = "Rule Framework Active",
-            requiredInputs = "Charge sheet, docket statements",
-            expectedOutput = "Elements & bail checklist"
-        ),
-        SkillDescriptor(
-            skillId = "litigation.civil",
-            slug = "civil-litigation",
-            name = "Civil Litigation Analysis",
-            purpose = "Cause of action, pleadings, prescription checks, and quantum schedules",
-            version = "1.1.0",
-            status = "Rule Framework Active",
-            requiredInputs = "Pleadings, contracts, correspondence",
-            expectedOutput = "Issues & obligation register"
-        ),
-        SkillDescriptor(
-            skillId = "drafting.legal",
-            slug = "legal-drafting",
-            name = "Legal Drafting Studio",
-            purpose = "Structured editable SA legal drafts with QA completeness warnings & multi-format export",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "Template, matter metadata, instructions",
-            expectedOutput = "Editable Markdown/PDF/HTML/RTF/TXT draft"
-        ),
-        SkillDescriptor(
-            skillId = "rag.citation_verification",
-            slug = "citation-verification",
-            name = "Citation Verification",
-            purpose = "Validate candidate citations against local DocumentChunkEntity store",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "Candidate citations + chunk store",
-            expectedOutput = "Verified vs unverified citation badges"
-        ),
-        SkillDescriptor(
-            skillId = "workflow.quality_assurance",
-            slug = "quality-assurance",
-            name = "Quality Assurance Check",
-            purpose = "Check unresolved placeholders, court metadata, OCR flags, and unverified authorities",
-            version = "1.1.0",
-            status = "Active",
-            requiredInputs = "DraftEntity or Matter audit records",
-            expectedOutput = "QA readiness checklist"
-        )
-    )
 
     val defaultCloudProviders: List<CloudProviderEntity> = listOf(
         CloudProviderEntity(
