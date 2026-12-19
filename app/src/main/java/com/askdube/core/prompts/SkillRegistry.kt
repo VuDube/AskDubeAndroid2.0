@@ -185,15 +185,18 @@ object SkillRegistry {
     fun parseManifestJson(rawJson: String): PromptPackManifest = json.decodeFromString(rawJson)
 
     val skills: List<SkillDescriptor>
-        get() = cachedPack?.manifest?.skills?.takeIf { it.isNotEmpty() }
-            ?: defaultSkills.map(::markExecutionUnverified)
+        get() = cachedPack?.manifest?.skills.orEmpty()
 
     private fun markExecutionUnverified(skill: SkillDescriptor): SkillDescriptor =
         skill.copy(status = "Declared — execution not independently verified")
 
-    fun currentPackVersion(): String = cachedPack?.manifest?.version ?: promptPackVersion
+    fun currentPackVersion(): String = cachedPack?.manifest?.version ?: "unavailable"
 
-    fun currentPackHash(): String = cachedPack?.manifestSha256 ?: "unloaded"
+    fun currentPackHash(): String = cachedPack?.manifestSha256 ?: "unavailable"
+
+    fun currentPackSummary(): String = cachedPack?.let {
+        "Pack ${it.manifest.version} • SHA ${it.manifestSha256.take(10)}"
+    } ?: loadFailure ?: "Prompt pack not loaded"
 
     val defaultCloudProviders: List<CloudProviderEntity> = listOf(
         CloudProviderEntity(
