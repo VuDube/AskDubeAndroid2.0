@@ -19,6 +19,35 @@ val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
     file(releaseKeystorePath).exists()
 
+val promptAssetsDirectory = layout.projectDirectory.dir("src/main/assets/prompts")
+val generatedPromptIntegrityDirectory = layout.buildDirectory.dir("generated/promptIntegrity")
+
+val generatePromptIntegrity by tasks.registering {
+    inputs.dir(promptAssetsDirectory)
+    outputs.file(generatedPromptIntegrityDirectory.map { it.file("prompts/asset-integrity.sha256") })
+
+    doLast {
+        val sourceRoot = promptAssetsDirectory.asFile
+        val entries = sourceRoot.walkTopDown()
+            .filter { it.isFile && it.name != "asset-integrity.sha256" }
+            .sortedBy { it.relativeTo(sourceRoot).invariantSeparatorsPath }
+            .map { file ->
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(file.readBytes())
+                    .joinToString("") { byte -> "%02x".format(byte) }
+                "$digest  ${file.relativeTo(sourceRoot).invariantSeparatorsPath}"
+            }
+            .toList()
+
+        check(entries.isNotEmpty()) { "The required prompt asset directory is empty." }
+        val output = generatedPromptIntegrityDirectory.get()
+            .file("prompts/asset-integrity.sha256")
+            .asFile
+        output.parentFile.mkdirs()
+        output.writeText(entries.joinToString(separator = "\n", postfix = "\n"), Charsets.UTF_8)
+    }
+}
+
 val releaseBuildRequested = gradle.startParameter.taskNames.any { taskName ->
     taskName.contains("release", ignoreCase = true)
 }
@@ -96,6 +125,9 @@ android {
         }
     }
 }
+
+android.sourceSets.getByName("main").assets.srcDir(generatedPromptIntegrityDirectory)
+tasks.named("preBuild").configure { dependsOn(generatePromptIntegrity) }
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
