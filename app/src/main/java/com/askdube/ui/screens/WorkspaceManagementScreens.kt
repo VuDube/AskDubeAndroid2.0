@@ -99,7 +99,7 @@ fun WorkflowsScreen(
         topBar = {
             AskDubeTopBar(
                 title = "Workflows & Skills",
-                subtitle = "Pack ${SkillRegistry.currentPackVersion()} • SHA ${SkillRegistry.currentPackHash().take(10)}",
+                subtitle = SkillRegistry.currentPackSummary(),
                 onBack = onBack
             )
         }
@@ -166,7 +166,16 @@ fun WorkflowsScreen(
                 }
             }
 
-            item { SectionHeader("Versioned Skill Registry (${SkillRegistry.skills.size} Skills)") }
+            item { SectionHeader("Verified Skill Registry (${SkillRegistry.skills.size} Skills)") }
+            if (SkillRegistry.skills.isEmpty()) {
+                item {
+                    Text(
+                        "No verified prompt pack is loaded. Skills are unavailable until all prompt assets pass integrity verification.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
             items(SkillRegistry.skills, key = { it.skillId }) { skill ->
                 val isExpanded = expandedSkillId == skill.skillId
                 Card(
