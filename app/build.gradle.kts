@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -32,9 +34,9 @@ val generatePromptIntegrity by tasks.registering {
             .filter { it.isFile && it.name != "asset-integrity.sha256" }
             .sortedBy { it.relativeTo(sourceRoot).invariantSeparatorsPath }
             .map { file ->
-                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val digest = MessageDigest.getInstance("SHA-256")
                     .digest(file.readBytes())
-                    .joinToString("") { byte -> "%02x".format(byte) }
+                    .joinToString("") { byte: Byte -> "%02x".format(byte) }
                 "$digest  ${file.relativeTo(sourceRoot).invariantSeparatorsPath}"
             }
             .toList()
