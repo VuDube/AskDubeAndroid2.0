@@ -111,12 +111,14 @@ jobs:
             exit 1
           fi
 
-          echo "expected_cert_sha256=${EXPECTED_CERT_SHA256}" >> "${GITHUB_OUTPUT}"
-          echo "version_name=${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
-          echo "version_code=${VERSION_CODE}" >> "${GITHUB_OUTPUT}"
-          echo "tag_name=v${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
-          echo "update_manifest_url=${ASKDUBE_UPDATE_MANIFEST_URL}" >> "${GITHUB_OUTPUT}"
-          echo "keystore_path=${KEYSTORE_FILE}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "expected_cert_sha256=${EXPECTED_CERT_SHA256}"
+            echo "version_name=${VERSION_NAME}"
+            echo "version_code=${VERSION_CODE}"
+            echo "tag_name=v${VERSION_NAME}"
+            echo "update_manifest_url=${ASKDUBE_UPDATE_MANIFEST_URL}"
+            echo "keystore_path=${KEYSTORE_FILE}"
+          } >> "${GITHUB_OUTPUT}"
           echo "Signing keystore and alias validated; signed release is mandatory."
 
       - name: Set up Gradle
