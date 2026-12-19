@@ -22,7 +22,7 @@ jobs:
   sqlcipher-instrumentation:
     name: SQLCipher Room migration on Android emulator
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # pinned release
@@ -38,12 +38,15 @@ jobs:
 
       - name: Run native SQLCipher instrumentation tests
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # pinned release
+        timeout-minutes: 35
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_2
           disable-animations: true
+          disable-linux-hw-accel: true
+          emulator-boot-timeout: 900
           cores: 4
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-metrics -camera-back none
           script: |
