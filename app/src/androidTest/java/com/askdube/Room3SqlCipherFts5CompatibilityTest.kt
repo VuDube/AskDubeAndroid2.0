@@ -13,7 +13,7 @@ import androidx.room3.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
-import net.zetetic.database.sqlcipher.SQLCipherDriver
+import net.zetetic.database.sqlcipher.driver.SQLCipherDriver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
