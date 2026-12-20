@@ -40,7 +40,7 @@ interface Room3Fts5ProbeDao {
     @Insert
     suspend fun insert(entity: Room3Fts5ProbeEntity)
 
-    @Query("SELECT * FROM room3_fts5_probe WHERE room3_fts5_probe MATCH :query")
+    @Query("SELECT rowid, content FROM room3_fts5_probe WHERE room3_fts5_probe MATCH :query")
     suspend fun search(query: String): List<Room3Fts5ProbeEntity>
 }
 
