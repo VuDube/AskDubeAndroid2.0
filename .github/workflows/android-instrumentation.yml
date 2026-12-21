@@ -65,13 +65,9 @@ jobs:
           emulator-boot-timeout: 600
           cores: 4
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-metrics -camera-back none
-          script: |
-            set +e
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace > "$GITHUB_WORKSPACE/android-instrumentation-gradle.log" 2>&1
-            test_exit=$?
-            cat "$GITHUB_WORKSPACE/android-instrumentation-gradle.log"
-            adb logcat -d > "$GITHUB_WORKSPACE/android-instrumentation-logcat.txt" 2>&1 || true
-            exit "$test_exit"
+          # The runner invokes script lines in separate /bin/sh processes.
+          # Keep status capture, report output, logcat and exit in ONE physical line.
+          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace > "$GITHUB_WORKSPACE/android-instrumentation-gradle.log" 2>&1; gradle_exit=$?; cat "$GITHUB_WORKSPACE/android-instrumentation-gradle.log"; adb logcat -d > "$GITHUB_WORKSPACE/android-instrumentation-logcat.txt" 2>&1 || true; exit "$gradle_exit"
         env:
           ANDROID_I_WANT_MY_TCG: "yes"
 
