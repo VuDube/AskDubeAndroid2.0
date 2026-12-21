@@ -1,6 +1,10 @@
 name: Android Native Instrumentation Tests
 
 on:
+  # A merge to main must receive the same native instrumentation gate as a PR.
+  # The release workflow checks for a successful push-event run on the exact release SHA.
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
     paths:
