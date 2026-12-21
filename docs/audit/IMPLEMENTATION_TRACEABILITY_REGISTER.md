@@ -1,7 +1,7 @@
 # AskDube implementation traceability and release-gate register
 
-**Assessment baseline:** `23ca91c6df9169b81968c252ad349c64e8acdf83`  
-**Assessment date:** 2026-12-17 (Africa/Johannesburg)  
+**Latest audited integration head:** `e6b2788c4110ce203c26c3580774bdbee3c9658d`  
+**Assessment date:** 2026-12-21 (Africa/Johannesburg)  
 **Canonical working branch:** `codex/askdube-integration-2026-12-16`  
 **Default branch:** `main` (`ef63ee5d293373b8f8d3511c29ddd9bdf427a33f`)  
 **Status:** Active implementation; not release-ready.
@@ -38,12 +38,12 @@ This register supplements, and does not replace or weaken, `AGENTS.md`, `AskDube
 | GOV-01 | Preserve all controlling specifications | `AGENTS.md`, `AskDube_PRODUCT_BRIEF.md`, `FRONTEND_UI_UX_PRODUCT_BRIEF.md` are present | **Verified** for file presence only; retain unmodified as controlling specs. |
 | GOV-02 | Single authoritative integration line | Aggregate PR #4 branch selected; PR #1/#2 diverged; PR #3 ancestor | **Partial**; review/merge to protected main still outstanding. |
 | GOV-03 | Repository governance and visibility | Public repo; no listed protected branches | **Blocked / decision required**; owner must confirm visibility and protection policy. |
-| BUILD-01 | Reproducible JVM/Robolectric test suite | Run 50073315019 failed in `ForensicsAndCryptoTest` initialisation because a JUnit test method returned Boolean instead of void | **Fix committed** at 23ca91c; rerun 50099350556 was in progress at assessment time. Await pass. |
-| BUILD-02 | Android native instrumentation executes SQLCipher tests | Run 50073314787 failed during emulator/ADB startup before results; previous run 49922043248 did execute tests and reported SQLCipher migration/FTS-related failures | **Blocked**; run 50099350662 in progress at assessment time. |
-| BUILD-03 | Lint and debug APK build | At 57f2fe44 these steps were skipped because JVM tests failed | **Unverified** at current head until CI completes. |
-| BUILD-04 | Immutable GitHub Actions dependencies | Current workflows reference action major tags such as `@v4` and `@v2` | **Outstanding**; pin each third-party action to a verified full-length commit SHA and document update process. |
-| BUILD-05 | Deterministic gateway dependency installation | `backend/research-gateway/package.json` exists; no `package-lock.json` was found in the branch tree; deploy workflow uses `npm install` | **Outstanding**; generate and commit lockfile, then use `npm ci`. |
-| BUILD-06 | Static analysis, dependency and secret scanning | Current tree does not contain CodeQL or Dependabot configuration; CI secret guard is heuristic | **Outstanding**; enable supported scanners and run a full Git-history scan. |
+| BUILD-01 | Reproducible JVM/Robolectric test suite | CI #50851307244: :app:testDebugUnitTest completed BUILD SUCCESSFUL on PR merge ref e8149e845f6c1a2094634a9427d0e60d7d0c8f5c | **Verified for this tested merge ref**; 25 declared JUnit methods exist across the suite, but full requirement coverage remains incomplete. |
+| BUILD-02 | Android native instrumentation executes SQLCipher tests | Run #50851307242 passed; emulator booted, Gradle BUILD SUCCESSFUL, six tests started/finished; artifact ID 17459707449 | **Verified for the six current emulator scenarios only**; Room 3/FTS5 proof is isolated and does not migrate production Room 2. |
+| BUILD-03 | Lint and debug APK build | CI #50851307244: lintDebug and assembleDebug completed BUILD SUCCESSFUL | **Verified for debug build/lint on tested merge ref**; this is not a signed production APK. |
+| BUILD-04 | Immutable GitHub Actions dependencies | Current workflows pin third-party actions to full commit SHAs; latest logs warn some pinned action versions use deprecated Node 20/setup-java v4 | **Partial**; preserve SHA pinning and update to supported action releases after validating replacement SHAs. |
+| BUILD-05 | Deterministic gateway dependency installation | package-lock.json is committed; CI/deploy workflows use npm ci | **Implemented / verified by passing gateway job**; deployment itself remains unverified. |
+| BUILD-06 | Static analysis, dependency and secret scanning | CodeQL workflow exists and passed both languages in #50851307259; Gitleaks full-history and actionlint passed in #50851307244; Dependabot config present | **Verified for scan execution**; review any existing CodeQL alert separately and retain secret-scan monitoring. |
 | DB-01 | SQLCipher encrypted Room database | Encrypted database/security abstractions and migration code exist | **Implemented / unverified**; must pass Android instrumentation and migration recovery tests. |
 | DB-02 | Crash-safe plaintext-to-encrypted migration | Migration path and tests exist; earlier migration tests failed to open encrypted temporary destination | **Blocked** until Android instrumentation passes including process interruption, corruption and preserved-source recovery cases. |
 | DB-03 | Required FTS5 index | `AskDubeEntities.kt` imports `androidx.room.Fts4` and annotates the chunk entity with `@Fts4` | **Not implemented**; migrate to FTS5 with a versioned schema migration and SQLCipher instrumentation. |
@@ -67,8 +67,8 @@ This register supplements, and does not replace or weaken, `AGENTS.md`, `AskDube
 | STOR-05 | Conflict history and cross-device restore | Design and data model foundations exist | **Not accepted**; requires tested key recovery, pagination, revision preservation, checksum and restore. |
 | AUTH-01 | Android local biometric lock | BiometricPrompt wrapper exists | **Implemented / unverified** on Redmi device and failure/lockout/device credential matrix. |
 | AUTH-02 | Server-verified passkeys | Gateway verification explicitly returns HTTP 501 until real relying-party verification exists | **Not implemented / P0 if account passkeys are in first release**. Keep UI disabled/fail-closed. |
-| GW-01 | Gateway tests | Gateway unit/safety test job passed on 50073315019 and ran/passed on new run 50099350556 at last check | **Verified** for test suite only, not deployment or production operation. |
-| GW-02 | Authenticated online research deployment | Worker code/tests exist; production remote research is default-deny; Cloudflare deployment credentials and live deployment not verified | **Partial / blocked** pending credentials, deployment, provider contracts, quotas and end-to-end tests. |
+| GW-01 | Gateway tests | Gateway unit/safety test job passed in #50851307244 | **Verified** for test suite only, not deployment or production operation. |
+| GW-02 | Authenticated online research deployment | Worker code/tests exist; production remote research is default-deny; Cloudflare deployment credentials and live deployment not verified | **Blocked** pending authenticated identity, deployment, provider contracts, quotas and end-to-end tests. |
 | GW-03 | Durable/global rate limiting and privacy | In-memory rate limiting and PII minimisation foundations | **Partial**; no proof of globally coordinated quotas or zero confidential-content egress. |
 | LEGAL-01 | South African primary-source currency and pinpoint authority | Source catalogue and legal workflow scaffolding exist | **Not accepted**; require current official source snapshots, amendments/status checks, pinpoint matching and practitioner-reviewed benchmarks. |
 | LEGAL-02 | Nine-stage forensic workflow | Deterministic 9-stage engine exists | **Partial**; test outputs for completeness/precision and practitioner review. A rule-based result is not proof of legal correctness. |
@@ -78,6 +78,10 @@ This register supplements, and does not replace or weaken, `AGENTS.md`, `AskDube
 | REL-01 | Signed production APK with continuity | Release workflow fails closed and verifies certificate fingerprint | **Blocked**; signing secrets/variables, persistent key continuity and release workflow execution unavailable/unverified. |
 | REL-02 | Release artifact, checksum and handset install | No published GitHub release or verified signed APK at baseline | **Not delivered**. |
 | DEVICE-01 | Physical Redmi 15C 4G 4 GB acceptance | Emulator/host checks only; no target-device measurements | **Blocked** until actual handset tests are performed. |
+| DEL-01 | Complete matter/document deletion and orphan prevention | deleteMatterCompletely() discovers files through getChunksForMatter(..., 1000), then deletes document rows; zero-chunk and beyond-limit originals can be orphaned; deletion is not a durable atomic workflow | **P0 blocker**; implement authoritative document enumeration, deletion intent/checkpoints, full derivative cleanup and orphan-scan tests. |
+| NET-01 | Global offline-only egress barrier and research privacy | Direct network clients include model download, update manifest/APK, passkey and S3 verification; no single policy gates all. PII filters cover only limited patterns | **P0 blocker**; centralize egress policy and implement reviewed de-identification/consent tests. |
+| SEC-04 | Android device-to-device backup key safety | allowBackup=false; device-transfer excludes database/files but does not explicitly exclude shared preferences | **Partial / P0 validation**; verify D2D behaviour on supported OEMs and prevent transfer of nonportable Keystore-wrapped secrets. |
+| ARCH-01 | Hilt dependency injection | Product brief explicitly selects Hilt; current app manually wires dependencies and has no Hilt dependencies/modules | **Not implemented / required architecture gap**; integrate and test Hilt without duplicate singleton services. |
 
 ## Immediate controlled work sequence
 
@@ -136,3 +140,14 @@ This addendum records changes made during the controlled implementation session.
 - No requirement in the 16-item product acceptance register is promoted to accepted by this addendum.
 
 All subsequent status changes must be supported by the corresponding commit and completed test/device evidence.
+
+## Execution evidence update — 21 December 2026
+
+- Canonical integration head e6b2788c4110ce203c26c3580774bdbee3c9658d; PR merge ref tested by GitHub is e8149e845f6c1a2094634a9427d0e60d7d0c8f5c.
+- AskDube CI #50851307244 passed secret scan/Gitleaks/actionlint, gateway tests, JVM/Robolectric, Android Lint and debug APK assembly.
+- Android instrumentation #50851307242 passed; six emulator tests completed; artifact ID 17459707449 uploaded.
+- CodeQL #50851307259 passed Java/Kotlin and JavaScript/TypeScript analyses.
+- The emulator script wrapper was corrected and the corrected workflow now passes. This does not close production database migration or any feature acceptance gate.
+- Repository remains public, PR #4 remains open/draft/unmerged, main is unprotected, no rulesets are configured, and no GitHub Release exists.
+- New P0 deletion/orphan, global offline-egress/privacy and D2D backup/key-transfer findings are recorded above. Hilt is confirmed as a direct product-brief requirement.
+- No signed production APK, production Cactus inference, deployed authenticated research gateway, live cloud sync, portable key recovery or physical Redmi 15C acceptance is established.
