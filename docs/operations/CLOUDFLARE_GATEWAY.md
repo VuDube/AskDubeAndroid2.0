@@ -55,4 +55,4 @@ node --experimental-strip-types --test test/gateway.test.mjs
 npx wrangler dev
 ```
 
-There is currently no `package-lock.json`; dependency installation is not yet fully reproducible. Do not treat a local development server or passing unit tests as production acceptance.
+A committed `package-lock.json` is present and CI installs the exact dependency graph with `npm ci --ignore-scripts --no-audit --no-fund`. This establishes locked dependency installation in CI; it does not prove that the Worker has been deployed or that a live production endpoint, provider secrets, authentication, rate limiting or legal-source operations are accepted. Do not treat a local development server or passing unit tests as production acceptance.
