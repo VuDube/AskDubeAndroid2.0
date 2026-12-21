@@ -63,8 +63,9 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-metrics -camera-back none
           script: |
             set +e
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/android-instrumentation-gradle.log"
-            test_exit=${PIPESTATUS[0]}
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace > "$GITHUB_WORKSPACE/android-instrumentation-gradle.log" 2>&1
+            test_exit=$?
+            cat "$GITHUB_WORKSPACE/android-instrumentation-gradle.log"
             adb logcat -d > "$GITHUB_WORKSPACE/android-instrumentation-logcat.txt" 2>&1 || true
             exit "$test_exit"
         env:
