@@ -11,7 +11,7 @@
 |---|---|---|
 | Cold & warm launch time | Smooth first frame via Android SplashScreen API | **Not yet executed — pending physical handset** |
 | Peak process memory during PDF + FTS4 indexing | No OOM on 4 GB physical RAM | **Not yet executed — pending physical handset** |
-| Model load (`Qwen3-0.6B` Q4) & `onTrimMemory` unload | Enforce 1.2 GB free RAM guard + auto-unload | **Not yet executed — pending physical handset** (`libcactus.so` native AAR not yet bundled in APK) |
+| Model load (`Qwen3-0.6B` quantised) & `onTrimMemory` unload | Enforce measured free-physical-RAM guard + deterministic native unload | **Not yet executed — pending physical handset**. The source currently probes `libcactus_engine.so` (`System.loadLibrary("cactus_engine")`), but the inference adapter is explicitly not integrated, and the exact Cactus-compatible model revision/quantisation is unresolved. A successful library load would not prove model inference. |
 | Streaming tokens/sec & thermal stability | Sustained thermal stability without ANR | **Not yet executed — pending physical handset** |
 | SAF import + 9-Stage Forensic Audit latency | Responsive progress indicator & WorkManager durability | **Not yet executed — pending physical handset** |
 
