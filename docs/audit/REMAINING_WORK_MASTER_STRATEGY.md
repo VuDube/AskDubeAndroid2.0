@@ -3,7 +3,7 @@
 **Audit date:** 2026-12-21 (Africa/Johannesburg)  
 **Audited repository:** `VuDube/AskDubeAndroid2.0`  
 **Canonical implementation branch:** `codex/askdube-integration-2026-12-16`  
-**Audited head before this document:** `2cf04fb9bd4313cc96f2d2ed1381abbfe6598b93`  
+**Audited integration head:** `e6b2788c4110ce203c26c3580774bdbee3c9658d`  
 **Default branch baseline:** `main` at `ef63ee5d293373b8f8d3511c29ddd9bdf427a33f` (last confirmed)  
 **Aggregate PR:** #4, open and draft, based on `main`  
 **Status:** Incomplete; no production APK or published release.
@@ -29,24 +29,25 @@ No engineering process can guarantee legal correctness or zero defects. The obje
 
 ### 2.2 Latest automated evidence
 
-On commit `e68b534b9ede83ba3371e1a0f2e13f0eefc31d75`:
+On integration head e6b2788c4110ce203c26c3580774bdbee3c9658d, GitHub executed PR merge ref e8149e845f6c1a2094634a9427d0e60d7d0c8f5c (merge of that head into main baseline ef63ee5d293373b8f8d3511c29ddd9bdf427a33f):
 
-- AskDube CI run #50646145555 completed successfully (gateway tests, security scan, JVM/Robolectric, lint and debug build).
-- CodeQL run #50646145565 completed successfully.
-- Android instrumentation run #50646145560 executed Gradle `:app:connectedDebugAndroidTest`; Gradle reported `BUILD SUCCESSFUL`, with 6/6 instrumentation test cases completed, zero skipped and zero failed. The workflow job nevertheless ended failed because the action's script was run by `/bin/sh` while using Bash-only `${PIPESTATUS[0]}`, producing `Bad substitution` after Gradle had succeeded.
-- The shell wrapper was corrected in commit `2cf04fb9bd4313cc96f2d2ed1381abbfe6598b93`: Gradle output is redirected to a log, the exit code is captured with POSIX `$?`, the log is printed, and logcat is captured. This avoids the non-POSIX Bash variable.
-- On `2cf04fb9bd4313cc96f2d2ed1381abbfe6598b93`, new CI run #50824389662, instrumentation run #50824389668 and CodeQL run #50824389628 were started. Gateway tests and secret/Gitleaks/actionlint checks had passed in #50824389662; Android JVM/Robolectric and Java/Kotlin CodeQL were still running when this audit note was written. Instrumentation #50824389668 was still running. These runs must be checked again before accepting the workflow correction.
-- The Room 3/SQLCipher/FTS5 probe is an isolated test database, not the production AskDube database. It does not itself migrate the production Room 2 schema.
+- AskDube CI run [#50851307244](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/50851307244) completed successfully: secret/pattern scan, Gitleaks/actionlint, gateway tests, JVM/Robolectric test task, Android Lint and debug APK assembly all passed.
+- Android Native Instrumentation run [#50851307242](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/50851307242) completed successfully. The emulator booted; Gradle reported BUILD SUCCESSFUL; six instrumentation tests started and six finished; artifact askdube-android-instrumentation-115 (artifact ID 17459707449) was uploaded. This proves only the six isolated emulator scenarios, including the Room 3/SQLCipher/FTS5 probe; it does not prove the production Room 2 to Room 3 migration.
+- CodeQL run [#50851307259](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/50851307259) completed successfully for both Java/Kotlin and JavaScript/TypeScript.
+- The preceding wrapper failure was caused by the emulator action running newline-separated script commands in separate /bin/sh processes. The variable assigned on one line was not available to the later exit line. Commit e6b2788c4110ce203c26c3580774bdbee3c9658d now keeps Gradle execution, status capture, log printing, logcat capture and exit in one physical shell command. The corrected run confirms the workflow wrapper now succeeds.
+- The repository has 25 declared JUnit test methods across the seven test source files (6 core, 2 UI smoke, 3 database, 3 parser/export, 5 forensic/crypto, 5 vault instrumentation and 1 Room 3/FTS5 compatibility test). The earlier test-strategy count of 20 was stale and has been corrected.
+- CI output still contains non-fatal deprecated Android API/icon warnings and GitHub Actions Node 20/setup-java v4 deprecation warnings. These are maintenance work, not test failures.
+- The Room 3/SQLCipher/FTS5 probe remains an isolated test database. Production AskDubeDatabase still uses Room 2.7.1 / FTS4.
 
 ### 2.3 Verified versus unverified
 
 | Area | Current evidence | Acceptance status |
 |---|---|---|
 | Kotlin/Compose application shell | Native source and debug build exist | Partial; full screen/interaction/device acceptance outstanding |
-| JVM/Robolectric, lint, debug APK | Passed on prior integration head; latest corrected head reruns pending | Verified on prior head; latest rerun pending |
-| CodeQL | Passed on prior integration head; latest corrected head rerun pending | Verified on prior head; latest rerun pending |
-| Gateway tests and secret scan | Passed on corrected head #50824389662 | Verified for test/security-scan scope only |
-| Room 3 + SQLCipher + FTS5 isolated probe | Included in successful Gradle instrumentation execution on e68b534; wrapper falsely failed after Gradle | Test execution passed; corrected workflow rerun pending |
+| JVM/Robolectric, lint, debug APK | CI #50851307244 passed all three steps on PR merge ref e8149e845f6c1a2094634a9427d0e60d7d0c8f5c | Verified for that tested merge ref; no signed release build |
+| CodeQL | #50851307259 passed Java/Kotlin and JavaScript/TypeScript | Verified scan execution; review and close the prior APK-installation alert separately |
+| Gateway tests and secret scan | CI #50851307244 passed gateway tests, secret scan, Gitleaks and actionlint | Verified for test/security-scan scope only; gateway production remains disabled |
+| Room 3 + SQLCipher + FTS5 isolated probe | Instrumentation #50851307242 passed; six emulator tests completed | Verified only as an isolated compatibility proof; production migration not implemented |
 | Production Room 3/FTS5 migration | Production app still uses Room 2.7.1 / FTS4 | Not implemented / release blocker |
 | Cactus/Qwen neural inference | Adapter flag is explicitly false; model revision and quantisation unresolved | Not implemented / release blocker |
 | Production WebAuthn | Verification endpoint returns HTTP 501 | Not implemented; fail-closed |
@@ -162,7 +163,7 @@ On commit `e68b534b9ede83ba3371e1a0f2e13f0eefc31d75`:
 
 #### P0.7 Authentication and key lifecycle
 
-**Observed:** local BiometricPrompt and Keystore functionality is distinct from server passkeys. The Cloudflare WebAuthn verification endpoints explicitly return HTTP 501 until durable single-use challenge storage, credential persistence, origin/RP-ID validation and cryptographic signature verification exist. A device-only Keystore key is not portable to a replacement device. The cloud vault recovery document correctly blocks second-device restore pending a recovery protocol.
+**Observed:** local BiometricPrompt and Keystore functionality is distinct from server passkeys. The Cloudflare WebAuthn verification endpoints explicitly return HTTP 501 until durable single-use challenge storage, credential persistence, origin/RP-ID validation and cryptographic signature verification exist. A device-only Keystore key is not portable to a replacement device. The cloud vault recovery document correctly blocks second-device restore pending a recovery protocol. The manifest sets android:allowBackup=false, and extraction rules exclude database/files from device transfer, but device-transfer does not explicitly exclude shared preferences. Android documents that on some manufacturers allowBackup=false may still permit device-to-device transfer; backup/key-transfer behaviour must therefore be explicitly tested and sensitive key-wrapping preferences excluded or safely migrated.
 
 **Required work:**
 1. Decide whether v1 is single-user/local-only or requires account-backed multi-device passkeys.
@@ -177,7 +178,7 @@ On commit `e68b534b9ede83ba3371e1a0f2e13f0eefc31d75`:
 
 #### P0.8 Global offline/privacy boundary
 
-**Observed:** online research has fail-closed authorisation. The offline preference is passed into research calls, but scheduled update/network entry points are not yet demonstrated to obey a single global offline policy. No confidential content may be sent to external inference. The app must distinguish internet availability from online research consent.
+**Observed:** production research authorization is default-deny. The offline preference is not a global egress barrier: direct network entry points include model download, app-update manifest/APK retrieval, passkey registration/sign-in and S3 connection verification; several can be invoked without checking offlineOnlyMode. The UI message says all network requests are blocked, which is stronger than the current implementation. The client and Worker PII checks detect only limited patterns (13-digit South African IDs, email addresses, private-key markers and mobile numbers); they do not establish removal of names, addresses, case-specific identifiers or all confidential context. Research requests use a de-identified query field, but pattern replacement is not comprehensive anonymisation.
 
 **Required work:**
 1. Centralise network policy and enforce it at every network-capable repository, Worker, WorkManager task, update check, provider connector and deep link.
@@ -232,6 +233,21 @@ On commit `e68b534b9ede83ba3371e1a0f2e13f0eefc31d75`:
 - Add Compose UI tests, navigation tests, screenshot/visual regression, TalkBack, large font, keyboard, landscape/adaptive layouts, light/dark themes and touch-target tests.
 - Remove misleading AI, encryption, legal verification, provider-connected and sync-success indicators unless backed by real state.
 
+#### P0.9 Matter/document deletion, retention and orphaned-file prevention
+
+**Observed:** deleteMatterCompletely() obtains document IDs from getChunksForMatter(matterId, 1000), not from the authoritative document table. Documents with no chunks and documents beyond the 1,000-row limit are omitted from the file-deletion loop; the method then deletes all document rows for the matter, which can orphan encrypted originals. The operation is a sequence of separate DAO calls rather than one recoverable deletion workflow. deleteDocumentRecord() deletes the file, chunks and document row but does not demonstrate complete cleanup of document versions and all dependent records. File deletion uses File(path).delete() without a visible canonical-vault containment check.
+
+**Required work:**
+1. Enumerate all documents from the authoritative matter/document relation with no chunk-based limit.
+2. Introduce a persisted deletion-intent/checkpoint so process death and partial file failures can resume safely.
+3. Validate each encrypted-object key and canonical path through the storage abstraction; never delete arbitrary filesystem paths.
+4. Delete or cryptographically erase every original, version, thumbnail, OCR/cache derivative, export, index/chunk, sync conflict/job, conversation/message, draft, research record and workflow artifact linked to the matter, according to the approved retention policy.
+5. Use Room transactions for relational cleanup and a durable two-phase file/metadata deletion protocol; report partial failure without claiming completion.
+6. Preserve only the minimum required audit tombstone/metadata and ensure it contains no confidential document text or unnecessary personal data.
+7. Add tests for zero-chunk documents, more than 1,000 chunks, missing files, path traversal, process death, disk-full, permission failure, duplicate deletion, and exhaustive orphan scans.
+
+**Exit gate:** after a successful deletion, no matter-linked original or derivative remains in app storage or indexes, all relational references are removed consistently, and a restart/reconciliation scan confirms the result.
+
 ### P2 — Performance, quality and release governance
 
 1. Add Android Macrobenchmark/Baseline Profile only after measuring baseline and verifying compatibility.
@@ -242,6 +258,14 @@ On commit `e68b534b9ede83ba3371e1a0f2e13f0eefc31d75`:
 6. Require exact release-commit check runs to pass before signing/publishing.
 7. Configure branch protection/rulesets for `main`, required status checks, review and restricted direct pushes. Confirm with repository administrator because the connected GitHub integration may not have administration access.
 8. Merge only after review and all P0/P1 release gates are satisfied.
+
+#### P1.5 Required Hilt dependency injection
+
+**Observed:** the product brief's native technology baseline explicitly selects Hilt. The current app manually constructs its dependency graph in AskDubeApplication and uses the default viewModels() factory; the app Gradle dependencies do not include Hilt.
+
+**Required work:** add compatible Hilt Android/KSP integration, application/activity/ViewModel entry points, scoped bindings for database, repositories, inference, research, storage and security services, and test modules/fakes confined to tests. Migrate incrementally without duplicate singleton instances or startup regressions; verify WorkManager integration if injected workers are used.
+
+**Exit gate:** all runtime dependencies are provided through the approved Hilt graph, startup and process recreation pass, and tests prove correct scopes and no duplicate database/native engine instances.
 
 ## 4. Sequential implementation programme and exit gates
 
@@ -329,3 +353,29 @@ The controlling brief lists unresolved decisions that require owner approval:
 **NO-GO for production release.** No production APK exists in GitHub Releases. The latest corrected workflow runs must finish; production Room migration, genuine offline inference, legal source locators, forensic isolation/idempotency, complete ingestion/export, authentication/recovery, offline enforcement, deployed research, real provider operations, target-device acceptance and permanent signing remain open.
 
 A release may proceed only when all mandatory gates above are closed on the same release commit and the physical device and practitioner acceptance evidence is recorded. Any approved deferral must be explicit, documented and reflected in user-facing release notes; it must not be described as full completion.
+
+## 7. Execution evidence and additional forensic findings — 21 December 2026
+
+### 7.1 Current repository governance snapshot
+
+- Repository visibility is public; default branch is main.
+- main remains at ef63ee5d293373b8f8d3511c29ddd9bdf427a33f; integration branch head is e6b2788c4110ce203c26c3580774bdbee3c9658d.
+- PR #4 remains open, draft and unmerged.
+- The repository API reports no rulesets; every listed branch, including main, reports protected=false.
+- No GitHub Releases are published.
+- Do not merge or publish merely because the current PR CI is green; the production P0/P1 gates remain open.
+
+### 7.2 Additional verified code-level findings
+
+1. **Matter deletion is unsafe/incomplete:** see P0.9 above. This is a new P0 confidentiality blocker.
+2. **Offline-only mode is not global:** model download, update manifest/APK, passkey and S3 verification clients have direct network calls without a single shared policy gate.
+3. **Privacy redaction is limited:** both app and Worker checks cover a small set of patterns and are not a substitute for a reviewed, user-visible de-identification workflow.
+4. **Android D2D backup:** device-transfer rules omit an explicit shared-preferences exclusion. Because allowBackup=false does not universally disable D2D transfer on every manufacturer, validate exact behaviour and prevent transfer of a Keystore-wrapped database key without its matching encrypted database.
+5. **Hilt is a direct product requirement:** the product brief selects Hilt; manual application-level wiring is not equivalent to the required baseline.
+6. **Legal workspace screens exist:** Matter Detail contains tabs for parties, chronology, issues/elements, evidence, authorities, obligations, financials, admissions/denials and contradictions. Their presence is not end-to-end acceptance; the current UI smoke suite covers only onboarding and lock.
+7. **Prior CodeQL finding:** PR #4 contains a CodeQL review comment for “Arbitrary Android APK installation” at AppUpdateManager.kt around the FileProvider installer Intent. The current update flow performs SHA-256, package identity/version and pinned signer checks, but a successful CodeQL workflow run does not itself prove that the existing alert is closed. Recheck the Security/Code Scanning alert state and document the reviewed mitigation before release.
+8. **Performance evidence:** no Redmi 15C measurements exist. Add Macrobenchmark and Baseline Profile after establishing repeatable physical-device baselines; Android performance guidance recommends measuring on relevant device classes and identifies these tools for startup/interactions and first-install code performance.
+
+### 7.3 Updated release decision
+
+The corrected CI wrapper is now verified by successful CI, emulator instrumentation and CodeQL runs on the exact PR merge ref. This removes the workflow-wrapper blocker only. It does not close the production database, AI, provenance, forensic, deletion, document, export, recovery, offline/privacy, gateway, provider, Hilt, legal review, device performance, signing or release blockers. The app remains **NO-GO for production and no signed sideload APK has been published**.
