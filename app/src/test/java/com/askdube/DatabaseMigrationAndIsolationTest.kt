@@ -21,6 +21,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.xmlpull.v1.XmlPullParser
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -144,4 +145,46 @@ class DatabaseMigrationAndIsolationTest {
         assertTrue(pack.manifestSha256.length == 64)
         assertTrue(pack.systemPromptText.contains("Republic of South Africa"))
     }
+
+    @Test
+    fun backupRules_excludePrivateDatabaseFilesAndPreferencesFromCloudAndDeviceTransfer() {
+        fun exclusions(resourceId: Int, sectioned: Boolean): Set<String> {
+            val parser = context.resources.getXml(resourceId)
+            val found = mutableSetOf<String>()
+            var section = ""
+            while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+                when (parser.eventType) {
+                    XmlPullParser.START_TAG -> {
+                        if (parser.name == "cloud-backup" || parser.name == "device-transfer") {
+                            section = parser.name
+                        } else if (parser.name == "exclude") {
+                            val domain = parser.getAttributeValue(null, "domain")
+                            val path = parser.getAttributeValue(null, "path")
+                            found += if (sectioned) "$section|$domain|$path" else "$domain|$path"
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        if (parser.name == "cloud-backup" || parser.name == "device-transfer") {
+                            section = ""
+                        }
+                    }
+                }
+                parser.next()
+            }
+            parser.close()
+            return found
+        }
+
+        val legacyRules = exclusions(R.xml.backup_rules, sectioned = false)
+        listOf("database|.", "file|.", "sharedpref|.").forEach { assertTrue("Missing legacy backup exclusion: $it", it in legacyRules) }
+
+        val extractionRules = exclusions(R.xml.data_extraction_rules, sectioned = true)
+        listOf("cloud-backup", "device-transfer").forEach { section ->
+            listOf("database", "file", "sharedpref").forEach { domain ->
+                val rule = "$section|$domain|."
+                assertTrue("Missing data extraction exclusion: $rule", rule in extractionRules)
+            }
+        }
+    }
+
 }

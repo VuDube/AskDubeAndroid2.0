@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <!-- AskDube local legal data and its Keystore-wrapped key must never be backed up independently. -->
     <exclude domain="database" path="." />
-    <exclude domain="file" path="matters/" />
-    <exclude domain="file" path="vault/" />
+    <exclude domain="file" path="." />
     <exclude domain="sharedpref" path="." />
 </full-backup-content>
