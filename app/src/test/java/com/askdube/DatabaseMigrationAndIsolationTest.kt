@@ -10,6 +10,8 @@ import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.DocumentEntity
 import com.askdube.core.database.MatterEntity
+import com.askdube.core.documents.EncryptedDocumentStorage
+import com.askdube.core.documents.MatterDeletionService
 import com.askdube.core.prompts.SkillRegistry
 import com.askdube.core.rag.CitationValidator
 import com.askdube.core.rag.LocalRagEngine
@@ -185,6 +187,54 @@ class DatabaseMigrationAndIsolationTest {
                 assertTrue("Missing data extraction exclusion: $rule", rule in extractionRules)
             }
         }
+    }
+
+
+    @Test
+    fun matterDeletion_enumeratesDocumentsWithoutChunksAndBeyondFormerChunkLimit() = runBlocking {
+        val now = 1_700_000_000_000L
+        val matterId = "matter_delete"
+        db.matterDao().upsertMatter(
+            MatterEntity(id = matterId, name = "Deletion Test Matter", reference = "DEL-001", type = "CIVIL", createdAt = now, updatedAt = now)
+        )
+
+        val vault = java.io.File(context.filesDir, "vault").apply { mkdirs() }
+        val noChunkFile = java.io.File(vault, "obj_doc_no_chunks.akd1").apply { writeBytes(byteArrayOf(0x41, 0x4b, 0x44, 0x31)) }
+        val manyChunkFile = java.io.File(vault, "obj_doc_many_chunks.akd1").apply { writeBytes(byteArrayOf(0x41, 0x4b, 0x44, 0x31)) }
+
+        db.documentDao().upsertDocument(
+            DocumentEntity(
+                id = "doc_no_chunks", matterId = matterId, title = "No chunks", fileName = "none.pdf",
+                mimeType = "application/pdf", extension = "pdf", sizeBytes = 4, sha256Hash = "a".repeat(64),
+                localFilePath = noChunkFile.absolutePath, createdAt = now, updatedAt = now
+            )
+        )
+        db.documentDao().upsertDocument(
+            DocumentEntity(
+                id = "doc_many_chunks", matterId = matterId, title = "Many chunks", fileName = "many.pdf",
+                mimeType = "application/pdf", extension = "pdf", sizeBytes = 4, sha256Hash = "b".repeat(64),
+                localFilePath = manyChunkFile.absolutePath, createdAt = now, updatedAt = now
+            )
+        )
+        db.documentDao().insertChunks((0..1004).map { index ->
+            DocumentChunkEntity(
+                chunkId = "chunk_$index", documentId = "doc_many_chunks", documentTitle = "many.pdf",
+                matterId = matterId, chunkIndex = index, pageNumber = index + 1,
+                paragraphStart = 1, paragraphEnd = 1, headingPath = "", content = "test passage $index",
+                sha256Hash = "c".repeat(64), ocrDerived = false, createdAt = now
+            )
+        })
+
+        val outcome = MatterDeletionService(db, EncryptedDocumentStorage(context))
+            .deleteMatter(matterId, "Test Practitioner")
+
+        assertEquals(2, outcome.documentsRemoved)
+        assertTrue(outcome.encryptedFileCleanupComplete)
+        assertFalse(noChunkFile.exists())
+        assertFalse(manyChunkFile.exists())
+        assertTrue(db.matterDao().getMatterById(matterId) == null)
+        assertTrue(db.documentDao().getDocumentsForMatter(matterId).isEmpty())
+        assertTrue(db.documentDao().getChunksForMatter(matterId, 2000).isEmpty())
     }
 
 }

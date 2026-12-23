@@ -45,6 +45,8 @@ import com.askdube.core.database.SyncJobEntity
 import com.askdube.core.database.SyncJobStatus
 import com.askdube.core.database.WorkflowRunEntity
 import com.askdube.core.database.WorkflowStepEntity
+import com.askdube.core.documents.EncryptedDocumentStorage
+import com.askdube.core.documents.MatterDeletionService
 import com.askdube.core.datastore.ThemeMode
 import com.askdube.core.datastore.UserPreferences
 import com.askdube.core.drafting.DraftQaAnalyzer
@@ -588,33 +590,36 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteMatterCompletely(matterId: String) {
         viewModelScope.launch {
-            val matter = db.matterDao().getMatterById(matterId)
-            val docs = db.documentDao().getChunksForMatter(matterId, 1000).map { it.documentId }.distinct()
-            docs.forEach { docId ->
-                db.documentDao().getDocumentById(docId)?.let { doc ->
-                    if (doc.localFilePath.isNotBlank()) File(doc.localFilePath).delete()
-                    db.documentDao().deleteChunksForDocument(docId)
+            try {
+                val outcome = MatterDeletionService(db, EncryptedDocumentStorage(app))
+                    .deleteMatter(matterId, preferences.value.practitionerName)
+
+                if (preferences.value.activeMatterId == matterId) {
+                    prefsRepo.setActiveMatterId(null)
                 }
+                if (_selectedMatterIdForDetail.value == matterId) {
+                    _selectedMatterIdForDetail.value = null
+                }
+
+                if (outcome.encryptedFileCleanupComplete) {
+                    emitMessage(
+                        "Matter records and ${outcome.documentsRemoved} local document record(s) were deleted. " +
+                            "App-managed encrypted originals were removed. SAF exports and remote copies are not covered."
+                    )
+                } else {
+                    emitMessage(
+                        "Matter records were removed, but encrypted-file cleanup could not be verified. " +
+                            "Deletion is not complete; AskDube will retry orphan cleanup during the next startup."
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                emitMessage(
+                    "Matter deletion failed before completion. No successful deletion is being reported. " +
+                        "Resolve the storage or database issue and retry."
+                )
             }
-            db.documentDao().deleteDocumentsForMatter(matterId)
-            db.matterDao().deletePartiesForMatter(matterId)
-            db.forensicDao().deleteChronologyForMatter(matterId)
-            db.forensicDao().deleteEvidenceForMatter(matterId)
-            db.forensicDao().deleteObligationsForMatter(matterId)
-            db.forensicDao().deleteFinancialsForMatter(matterId)
-            db.forensicDao().deleteContradictionsForMatter(matterId)
-            db.forensicDao().deleteAuthoritiesForMatter(matterId)
-            db.forensicDao().deleteIssuesForMatter(matterId)
-            db.forensicDao().deleteAdmissionsForMatter(matterId)
-            db.matterDao().deleteMatterById(matterId)
-            if (preferences.value.activeMatterId == matterId) {
-                prefsRepo.setActiveMatterId(null)
-            }
-            if (_selectedMatterIdForDetail.value == matterId) {
-                _selectedMatterIdForDetail.value = null
-            }
-            logAudit(null, "MATTER_DELETED", "Deleted local matter '${matter?.name ?: matterId}' and associated local indexes.")
-            emitMessage("Matter and local indexes deleted.")
         }
     }
 

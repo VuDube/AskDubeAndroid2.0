@@ -45,6 +45,14 @@ interface DocumentDao {
     @Query("SELECT * FROM documents WHERE matterId = :matterId ORDER BY updatedAt DESC")
     fun observeDocumentsForMatter(matterId: String): Flow<List<DocumentEntity>>
 
+    @Query("""
+        SELECT * FROM documents
+        WHERE matterId = :matterId
+           OR id IN (SELECT documentId FROM document_chunks WHERE matterId = :matterId)
+        ORDER BY updatedAt DESC
+    """)
+    suspend fun getDocumentsForMatter(matterId: String): List<DocumentEntity>
+
     @Query("SELECT * FROM documents WHERE id = :docId")
     suspend fun getDocumentById(docId: String): DocumentEntity?
 
@@ -71,6 +79,15 @@ interface DocumentDao {
 
     @Query("DELETE FROM document_chunks WHERE documentId = :docId")
     suspend fun deleteChunksForDocument(docId: String)
+
+    @Query("DELETE FROM document_chunks WHERE matterId = :matterId")
+    suspend fun deleteChunksForMatter(matterId: String)
+
+    @Query("DELETE FROM document_versions WHERE documentId = :docId")
+    suspend fun deleteVersionsForDocument(docId: String)
+
+    @Query("DELETE FROM document_versions WHERE matterId = :matterId")
+    suspend fun deleteVersionsForMatter(matterId: String)
 
     @Query("SELECT * FROM document_chunks WHERE documentId = :docId ORDER BY chunkIndex ASC")
     suspend fun getChunksForDocument(docId: String): List<DocumentChunkEntity>
@@ -115,6 +132,12 @@ interface ChatDao {
 
     @Query("DELETE FROM chat_messages WHERE conversationId = :conversationId")
     suspend fun deleteMessagesForConversation(conversationId: String)
+
+    @Query("DELETE FROM chat_messages WHERE conversationId IN (SELECT id FROM conversations WHERE matterId = :matterId)")
+    suspend fun deleteMessagesForMatter(matterId: String)
+
+    @Query("DELETE FROM conversations WHERE matterId = :matterId")
+    suspend fun deleteConversationsForMatter(matterId: String)
 }
 
 @Dao
@@ -206,6 +229,9 @@ interface DraftingAndResearchDao {
     @Query("DELETE FROM drafts WHERE id = :draftId")
     suspend fun deleteDraftById(draftId: String)
 
+    @Query("DELETE FROM drafts WHERE matterId = :matterId")
+    suspend fun deleteDraftsForMatter(matterId: String)
+
     @Query("SELECT * FROM research_records ORDER BY retrievedAt DESC")
     fun observeAllResearch(): Flow<List<ResearchRecordEntity>>
 
@@ -215,8 +241,20 @@ interface DraftingAndResearchDao {
     @Query("DELETE FROM research_records WHERE id = :id")
     suspend fun deleteResearchById(id: String)
 
+    @Query("DELETE FROM research_records WHERE matterId = :matterId")
+    suspend fun deleteResearchForMatter(matterId: String)
+
     @Query("SELECT * FROM workflow_runs ORDER BY updatedAt DESC")
     fun observeWorkflowRuns(): Flow<List<WorkflowRunEntity>>
+
+    @Query("SELECT * FROM workflow_runs WHERE matterId = :matterId")
+    suspend fun getWorkflowRunsForMatter(matterId: String): List<WorkflowRunEntity>
+
+    @Query("DELETE FROM workflow_steps WHERE workflowRunId = :runId")
+    suspend fun deleteWorkflowStepsForRun(runId: String)
+
+    @Query("DELETE FROM workflow_runs WHERE matterId = :matterId")
+    suspend fun deleteWorkflowRunsForMatter(matterId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWorkflowRun(run: WorkflowRunEntity)
@@ -233,6 +271,9 @@ interface DraftingAndResearchDao {
     @Query("SELECT * FROM audit_events WHERE matterId = :matterId ORDER BY createdAt DESC")
     fun observeAuditEventsForMatter(matterId: String): Flow<List<AuditEventEntity>>
 
+    @Query("DELETE FROM audit_events WHERE matterId = :matterId")
+    suspend fun deleteAuditEventsForMatter(matterId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditEvent(event: AuditEventEntity)
 
@@ -248,17 +289,32 @@ interface DraftingAndResearchDao {
     @Query("SELECT * FROM sync_jobs ORDER BY updatedAt DESC")
     fun observeSyncJobs(): Flow<List<SyncJobEntity>>
 
+    @Query("DELETE FROM sync_jobs WHERE matterId = :matterId")
+    suspend fun deleteSyncJobsForMatter(matterId: String)
+
+    @Query("DELETE FROM sync_jobs WHERE documentId = :docId")
+    suspend fun deleteSyncJobsForDocument(docId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSyncJob(job: SyncJobEntity)
 
     @Query("SELECT * FROM sync_conflicts WHERE resolutionStatus = 'UNRESOLVED' ORDER BY createdAt DESC")
     fun observeUnresolvedConflicts(): Flow<List<SyncConflictEntity>>
 
+    @Query("DELETE FROM sync_conflicts WHERE matterId = :matterId")
+    suspend fun deleteSyncConflictsForMatter(matterId: String)
+
+    @Query("DELETE FROM sync_conflicts WHERE documentId = :docId")
+    suspend fun deleteSyncConflictsForDocument(docId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSyncConflict(conflict: SyncConflictEntity)
 
     @Query("SELECT * FROM export_artifacts ORDER BY createdAt DESC")
     fun observeExportArtifacts(): Flow<List<ExportArtifactEntity>>
+
+    @Query("DELETE FROM export_artifacts WHERE matterId = :matterId")
+    suspend fun deleteExportArtifactsForMatter(matterId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertExportArtifact(artifact: ExportArtifactEntity)

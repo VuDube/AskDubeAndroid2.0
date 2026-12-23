@@ -194,6 +194,64 @@ class EncryptedDocumentStorage(private val context: Context) {
             LegacyFileMigrationSummary(encryptedCount, alreadyEncryptedCount, missingCount)
         }
 
+
+    /**
+     * Reject paths outside the app-private encrypted vault before a matter deletion transaction
+     * begins. This prevents a corrupted database row from turning deletion into arbitrary file
+     * deletion. Missing files are allowed so stale metadata can still be reconciled.
+     */
+    fun validateMatterDocumentPaths(documents: List<com.askdube.core.database.DocumentEntity>) {
+        documents.forEach { document ->
+            if (document.localFilePath.isNotBlank()) {
+                val candidate = File(document.localFilePath)
+                require(isInside(candidate, vaultDirectory)) {
+                    "A matter document path is outside AskDube's private encrypted vault; deletion was stopped."
+                }
+                require(!candidate.exists() || candidate.isFile) {
+                    "A matter document path is not a regular file; deletion was stopped."
+                }
+            }
+        }
+    }
+
+    /**
+     * Remove only objects belonging to deleted documents and not referenced by remaining rows.
+     * Startup orphan reconciliation retries cleanup if this operation is interrupted.
+     */
+    suspend fun deleteUnreferencedMatterObjects(
+        database: AskDubeDatabase,
+        documents: List<com.askdube.core.database.DocumentEntity>
+    ): Int = withContext(Dispatchers.IO) {
+        val activePaths = database.documentDao().observeAllDocuments().first()
+            .mapNotNull { it.localFilePath.takeIf(String::isNotBlank)?.let(::File) }
+            .mapNotNull { runCatching { it.canonicalPath }.getOrNull() }
+            .toSet()
+
+        val candidates = linkedMapOf<String, File>()
+        documents.forEach { document ->
+            if (document.localFilePath.isNotBlank()) {
+                val file = File(document.localFilePath).canonicalFile
+                candidates[file.canonicalPath] = file
+            }
+            runCatching { encryptedObjectFile(document.id).canonicalFile }
+                .getOrNull()
+                ?.let { candidates[it.canonicalPath] = it }
+        }
+
+        var deleted = 0
+        candidates.forEach { (canonicalPath, file) ->
+            require(isInside(file, vaultDirectory)) {
+                "Refusing to delete a document object outside the private vault."
+            }
+            if (canonicalPath in activePaths || !file.exists()) return@forEach
+            if (!file.isFile || (!file.delete() && file.exists())) {
+                throw IOException("An encrypted matter document could not be removed; cleanup remains pending.")
+            }
+            deleted++
+        }
+        deleted
+    }
+
     fun cleanupStagingFiles() {
         if (!stagingDirectory.exists()) return
         stagingDirectory.listFiles()?.forEach { file ->
