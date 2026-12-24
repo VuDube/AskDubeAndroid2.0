@@ -115,6 +115,49 @@ class ForensicsAndCryptoTest {
     }
 
     @Test
+    fun forensicAuditEngine_rejectsCrossMatterDocumentBeforeWritingWorkflow() = runBlocking {
+        val now = 1_700_000_000_000L
+        db.matterDao().upsertMatter(
+            MatterEntity(id = "m1", name = "Matter One", reference = "M1", type = "CIVIL", createdAt = now, updatedAt = now)
+        )
+        db.matterDao().upsertMatter(
+            MatterEntity(id = "m2", name = "Matter Two", reference = "M2", type = "CIVIL", createdAt = now, updatedAt = now)
+        )
+        db.documentDao().upsertDocument(
+            DocumentEntity(
+                id = "private-d2", matterId = "m2", title = "Other Matter",
+                fileName = "other-matter.txt", mimeType = "text/plain", extension = "txt",
+                sizeBytes = 20, sha256Hash = "a".repeat(64), createdAt = now, updatedAt = now
+            )
+        )
+
+        val engine = ForensicAuditEngine(db.documentDao(), db.matterDao(), db.forensicDao(), db.draftingAndResearchDao())
+        val result = runCatching {
+            engine.runDeterministicAudit(
+                matterId = "m1",
+                auditName = "Isolation Test",
+                selectedDocumentIds = setOf("private-d2"),
+                includeChronology = true,
+                includeFinancials = true,
+                includeObligations = true,
+                includeContradictions = true
+            )
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue(db.draftingAndResearchDao().getWorkflowRunsForMatter("m1").isEmpty())
+        assertTrue(db.forensicDao().observeEvidence("m1").first().isEmpty())
+    }
+
+    @Test
+    fun forensicAuditEngine_invalidCalendarDatesAreNeverReplacedWithCurrentDate() {
+        val engine = ForensicAuditEngine(db.documentDao(), db.matterDao(), db.forensicDao(), db.draftingAndResearchDao())
+        assertTrue(engine.extractDateSignal("The event occurred on 2024-02-31.") == null)
+        assertTrue(engine.extractDateSignal("The event occurred on 31 February 2024.") == null)
+        assertTrue(engine.extractDateSignal("The event occurred on 2024-02-29.") != null)
+        assertTrue(engine.extractDateSignal("The event occurred on 29 February 2024.") != null)
+    }
+    @Test
     fun citationValidator_rejectsBlankExcerptAndWeakHashPrefix() = runBlocking {
         val hash = "a".repeat(64)
         val chunk = DocumentChunkEntity(

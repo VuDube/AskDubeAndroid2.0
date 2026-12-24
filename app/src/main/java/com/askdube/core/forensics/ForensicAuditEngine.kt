@@ -57,6 +57,29 @@ class ForensicAuditEngine(
         includeObligations: Boolean,
         includeContradictions: Boolean
     ): ForensicAuditSummary = withContext(Dispatchers.IO) {
+        require(matterId.isNotBlank()) { "A matter ID is required for forensic analysis." }
+        require(selectedDocumentIds.isNotEmpty()) { "Select at least one source document before starting a forensic audit." }
+        require(matterDao.getMatterById(matterId) != null) { "The requested matter does not exist." }
+
+        // Preflight every selected source before creating workflow state or reading chunks.
+        // Missing documents and cross-matter selections are rejected, never silently skipped.
+        val allMatterDocs = selectedDocumentIds.sorted().map { docId ->
+            val document = documentDao.getDocumentById(docId)
+                ?: throw IllegalArgumentException("Selected source document '$docId' does not exist.")
+            require(document.matterId == matterId) {
+                "Selected source document '${document.fileName}' does not belong to the requested matter."
+            }
+            document
+        }
+        val allChunks = mutableListOf<DocumentChunkEntity>()
+        for (document in allMatterDocs) {
+            val documentChunks = documentDao.getChunksForDocument(document.id)
+            require(documentChunks.all { it.documentId == document.id && it.matterId == matterId }) {
+                "A source document contains chunks linked to a different matter or document. Audit was stopped."
+            }
+            allChunks.addAll(documentChunks)
+        }
+
         val runId = IdGenerator.newId()
         val now = DateTimeUtils.nowMillis()
         val warnings = mutableListOf<String>()
@@ -108,16 +131,10 @@ class ForensicAuditEngine(
         )
 
         // Stage 1: Source Inventory
-        val allMatterDocs = mutableListOf<DocumentEntity>()
-        for (docId in selectedDocumentIds.toList()) {
-            documentDao.getDocumentById(docId)?.let { allMatterDocs.add(it) }
-        }
-        val allChunks = mutableListOf<DocumentChunkEntity>()
         for (doc in allMatterDocs) {
             if (!doc.extractionWarning.isNullOrBlank()) {
                 warnings.add("${doc.fileName}: ${doc.extractionWarning}")
             }
-            allChunks.addAll(documentDao.getChunksForDocument(doc.id))
         }
         recordStep(
             1,
@@ -261,7 +278,7 @@ class ForensicAuditEngine(
                         sourceLocator = "Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd}",
                         extractedPassage = chunk.content.take(300),
                         sha256Hash = chunk.sha256Hash,
-                        verificationStatus = if (chunk.ocrDerived) "OCR-Derived (Verify)" else "Hash Verified",
+                        verificationStatus = if (chunk.ocrDerived) "OCR-derived; original source hash not independently verified" else "Original source hash not independently verified",
                         reviewStatus = ReviewDecisionStatus.UNREVIEWED.name,
                         createdAt = now
                     )
@@ -269,7 +286,7 @@ class ForensicAuditEngine(
                 evidenceCount++
             }
         }
-        recordStep(5, "Evidence Register", "Completed", "Indexed $evidenceCount evidence item(s) with SHA-256 provenance.")
+        recordStep(5, "Evidence Register", "Completed", "Indexed $evidenceCount evidence candidate(s); original source hashes were not independently revalidated by this audit.")
 
         // Stage 6: Admissions, Denials & Settlement Privilege
         val admissionPattern = Regex("\\b(admit(?:s|ted)?|acknowledg(?:e|es|ed)|confirm(?:s|ed)|conced(?:e|es|ed)|accept(?:s|ed) liability)\\b", RegexOption.IGNORE_CASE)
@@ -498,13 +515,13 @@ class ForensicAuditEngine(
         )
     }
 
-    private fun extractDateSignal(text: String): Pair<String, Long>? {
+    internal fun extractDateSignal(text: String): Pair<String, Long>? {
         val isoRegex = Regex("\\b(20\\d{2}|19\\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])\\b")
         isoRegex.find(text)?.let { match ->
             val raw = match.value
             val epoch = runCatching {
                 LocalDate.parse(raw).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
-            }.getOrDefault(DateTimeUtils.nowMillis())
+            }.getOrNull() ?: return null
             return raw to epoch
         }
 
@@ -514,11 +531,11 @@ class ForensicAuditEngine(
         )
         textDateRegex.find(text)?.let { match ->
             val raw = match.value
-            val fmt = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH)
+            val fmt = DateTimeFormatter.ofPattern("d MMMM uuuu", Locale.ENGLISH)
             val epoch = runCatching {
                 LocalDate.parse(raw.lowercase().replaceFirstChar { it.uppercase() }, fmt)
                     .atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
-            }.getOrDefault(DateTimeUtils.nowMillis())
+            }.getOrNull() ?: return null
             return raw to epoch
         }
         return null
