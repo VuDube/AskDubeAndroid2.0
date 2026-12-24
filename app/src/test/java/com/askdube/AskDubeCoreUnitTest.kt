@@ -9,12 +9,17 @@ import com.askdube.core.drafting.LegalTemplateCatalog
 import com.askdube.core.research.LegalResearchService
 import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.security.KeystoreCryptoManager
+import com.askdube.core.storage.OAuthCloudDriveAdapter
+import com.askdube.core.storage.OAuthDriveConfig
+import com.askdube.core.storage.S3CompatibleStorageProvider
+import com.askdube.core.storage.S3ProviderConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
 import java.math.BigDecimal
+import kotlinx.coroutines.runBlocking
 
 class AskDubeCoreUnitTest {
 
@@ -28,6 +33,39 @@ class AskDubeCoreUnitTest {
     fun offlineOnlyNetworkPolicy_failsClosedWhenEnabled() {
         assertFalse(NetworkAccessPolicy.allowsNetwork(offlineOnlyMode = true))
         assertTrue(NetworkAccessPolicy.allowsNetwork(offlineOnlyMode = false))
+    }
+
+    @Test
+    fun s3Provider_deniesRemoteOperationsWhenNetworkPolicyIsNotInjected() = runBlocking {
+        val provider = S3CompatibleStorageProvider(
+            S3ProviderConfig(
+                providerId = "test_s3",
+                endpoint = "https://example.invalid",
+                region = "af-south-1",
+                bucket = "test",
+                accessKeyId = "test",
+                secretAccessKey = "test"
+            )
+        )
+
+        val result = provider.verifyConnection()
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("Remote cloud storage is blocked") == true)
+    }
+
+    @Test
+    fun oauthProvider_deniesRemoteOperationsWhenNetworkPolicyIsNotInjected() = runBlocking {
+        val provider = OAuthCloudDriveAdapter(
+            OAuthDriveConfig(
+                providerId = "google_drive",
+                clientId = "public-client",
+                accessToken = "test-token"
+            )
+        )
+
+        val result = provider.verifyConnection()
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("OAuth cloud access is blocked") == true)
     }
 
     @Test
