@@ -662,12 +662,29 @@ object DraftQaAnalyzer {
     }
 
     private fun renderCsv(title: String, body: String): String {
-        fun csvCell(v: String): String = "\"${v.replace("\"", "\"\"")}\""
+        fun csvCell(value: String): String {
+            // CSV quoting prevents delimiter/quote breakout but does not stop spreadsheet
+            // formula evaluation. Prefix Excel-sensitive formulas with TAB (OWASP guidance).
+            // A leading control character or locale-specific full-width operator is prefixed
+            // with an apostrophe; spreadsheet applications do not share one universal policy.
+            val firstMeaningfulIndex = value.indexOfFirst { !it.isWhitespace() && !it.isISOControl() }
+            val firstMeaningful = value.getOrNull(firstMeaningfulIndex)
+            val startsWithControl = value.firstOrNull()?.let { it == '\t' || it == '\r' || it == '\n' } == true
+            val fullWidthFormulaPrefix = firstMeaningful in setOf('＝', '＋', '－', '＠')
+            val formulaPrefix = firstMeaningful in setOf('=', '+', '-', '@')
+            val safeValue = when {
+                startsWithControl || fullWidthFormulaPrefix -> "'$value"
+                formulaPrefix -> "\t$value"
+                else -> value
+            }
+            return "\"" + safeValue.replace("\"", "\"\"") + "\""
+        }
+
         return buildString {
             appendLine("LineNumber,DocumentTitle,Content")
             body.lines().forEachIndexed { idx, line ->
                 if (line.isNotBlank()) {
-                    appendLine("${idx + 1},${csvCell(title)},${csvCell(line)}")
+                    appendLine((idx + 1).toString() + "," + csvCell(title) + "," + csvCell(line))
                 }
             }
         }

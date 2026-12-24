@@ -117,6 +117,32 @@ class DocumentParsersAndExportTest {
     }
 
     @Test
+    fun csvExport_neutralisesSpreadsheetFormulaPrefixesAndEscapesQuotes() {
+        val body = listOf(
+            "=1+1",
+            "+SUM(A1:A2)",
+            "-1+2",
+            "@SUM(1,2)",
+            "\t=HYPERLINK(\"https://example.invalid/\",\"open\")",
+            "＝1+1",
+            "Normal \"quoted\", text"
+        ).joinToString("\n")
+        val csv = String(
+            DraftQaAnalyzer.renderExportBytes("=malicious title", body, ExportFormat.CSV).bytes,
+            Charsets.UTF_8
+        )
+
+        assertTrue(csv.contains("\"\t=malicious title\""))
+        assertTrue(csv.contains("\"\t=1+1\""))
+        assertTrue(csv.contains("\"\t+SUM(A1:A2)\""))
+        assertTrue(csv.contains("\"\t-1+2\""))
+        assertTrue(csv.contains("\"\t@SUM(1,2)\""))
+        assertTrue(csv.contains("\"'\t=HYPERLINK"))
+        assertTrue(csv.contains("\"'＝1+1\""))
+        assertTrue(csv.contains("Normal \"\"quoted\"\", text"))
+    }
+
+    @Test
     fun exporter_generatesAllSixFormatsSafelyWithSha256() {
         val matter = MatterEntity(
             id = "m1", name = "Dube v <Test>", reference = "REF-1", type = "CIVIL", createdAt = 1L, updatedAt = 1L
