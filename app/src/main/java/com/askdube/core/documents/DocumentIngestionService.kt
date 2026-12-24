@@ -31,7 +31,12 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.io.Writer
 import java.util.zip.ZipInputStream
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -51,6 +56,57 @@ internal const val MAX_OFFICE_ARCHIVE_ENTRIES = 4_096
 internal const val MAX_OFFICE_ARCHIVE_ENTRY_BYTES = 16L * 1024L * 1024L
 internal const val MAX_OFFICE_ARCHIVE_TOTAL_BYTES = 64L * 1024L * 1024L
 internal const val MAX_OFFICE_EXTRACTED_TEXT_CHARS = 4_000_000
+internal const val MAX_PDF_PAGES_PER_IMPORT = 100
+internal const val MAX_PDF_INPUT_BYTES = 200L * 1024L * 1024L
+internal const val MAX_PDF_SCRATCH_BYTES = 256L * 1024L * 1024L
+internal const val MAX_PDF_EXTRACTED_TEXT_CHARS = 4_000_000
+private const val PDF_CACHE_RESERVE_BYTES = 16L * 1024L * 1024L
+
+private object PdfBoxAndroidRuntime {
+    @Volatile
+    private var initialized = false
+
+    fun ensureInitialized(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (!initialized) {
+                PDFBoxResourceLoader.init(context.applicationContext)
+                initialized = true
+            }
+        }
+    }
+}
+
+/** Keeps one PDF page's extracted text bounded before it enters the document index. */
+private class BoundedPdfTextWriter(
+    private val maxChars: Int
+) : Writer() {
+    private val buffer = StringBuilder(minOf(maxChars, 16_384))
+    var wasTruncated: Boolean = false
+        private set
+
+    fun text(): String = buffer.toString()
+
+    override fun write(cbuf: CharArray, off: Int, len: Int) {
+        require(off >= 0 && len >= 0 && off <= cbuf.size - len)
+        val remaining = (maxChars - buffer.length).coerceAtLeast(0)
+        val accepted = minOf(remaining, len)
+        if (accepted > 0) buffer.append(cbuf, off, accepted)
+        if (accepted < len) wasTruncated = true
+    }
+
+    override fun write(str: String, off: Int, len: Int) {
+        require(off >= 0 && len >= 0 && off <= str.length - len)
+        val remaining = (maxChars - buffer.length).coerceAtLeast(0)
+        val accepted = minOf(remaining, len)
+        if (accepted > 0) buffer.append(str, off, accepted)
+        if (accepted < len) wasTruncated = true
+    }
+
+    override fun flush() = Unit
+    override fun close() = Unit
+}
+
 
 private class BoundedZipEntryInputStream(
     private val zip: ZipInputStream,
@@ -632,7 +688,9 @@ class DocumentIngestionService(
         val pageCount: Int,
         val warning: String?,
         val ocrDerived: Boolean = false,
-        val supportLevel: FormatSupportLevel = FormatSupportLevel.FULL_TEXT
+        val supportLevel: FormatSupportLevel = FormatSupportLevel.FULL_TEXT,
+        val pdfPageTexts: Map<Int, String> = emptyMap(),
+        val pdfPagesRequiringOcr: List<Int> = emptyList()
     )
 
     fun extractFileForTest(file: File, ext: String, mimeType: String): ExtractionOutcome =
@@ -687,6 +745,19 @@ class DocumentIngestionService(
 
     private suspend fun extractTextWithOcr(file: File, ext: String, mimeType: String): ExtractionOutcome {
         val initial = extractTextSafely(file, ext, mimeType)
+
+        if (ext == "pdf") {
+            val hasPagesNeedingOcr = initial.pdfPagesRequiringOcr.isNotEmpty()
+            val parserFallbackRequiresOcr =
+                initial.supportLevel == FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED &&
+                    initial.pageCount > 0 &&
+                    initial.pdfPageTexts.isEmpty()
+            if ((!hasPagesNeedingOcr && !parserFallbackRequiresOcr) || !ocrEngine.isAvailableOffline) {
+                return initial
+            }
+            return extractPdfWithOcr(file, initial)
+        }
+
         if (!ocrEngine.isAvailableOffline || initial.supportLevel != FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED) {
             return initial
         }
@@ -713,21 +784,28 @@ class DocumentIngestionService(
                     }
                 )
             }
-            ext == "pdf" -> extractPdfWithOcr(file, initial)
             else -> initial
         }
     }
 
     private suspend fun extractPdfWithOcr(file: File, initial: ExtractionOutcome): ExtractionOutcome {
         return runCatching {
-            val pageTexts = mutableListOf<String>()
-            var processedPages = 0
+            val pageTexts = initial.pdfPageTexts.toMutableMap()
             val pagesWithoutReadableText = mutableListOf<Int>()
+            var ocrProcessedPages = 0
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
-                    val pageLimit = minOf(renderer.pageCount, 100)
-                    for (pageIndex in 0 until pageLimit) {
-                        val page = renderer.openPage(pageIndex)
+                    val pageLimit = minOf(renderer.pageCount, MAX_PDF_PAGES_PER_IMPORT)
+                    val pagesToOcr = when {
+                        initial.pdfPagesRequiringOcr.isNotEmpty() ->
+                            initial.pdfPagesRequiringOcr.filter { it in 1..pageLimit }.toSet()
+                        initial.pdfPageTexts.isEmpty() &&
+                            initial.supportLevel == FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED ->
+                            (1..pageLimit).toSet()
+                        else -> emptySet()
+                    }
+                    for (pageNumber in pagesToOcr.sorted()) {
+                        val page = renderer.openPage(pageNumber - 1)
                         try {
                             val scale = minOf(2.5f, 2400f / maxOf(page.width, page.height).toFloat())
                             val width = (page.width * scale).toInt().coerceAtLeast(1)
@@ -737,9 +815,9 @@ class DocumentIngestionService(
                                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                                 val result = ocrEngine.recogniseBitmap(bitmap).getOrThrow()
                                 if (result.text.isNotBlank()) {
-                                    pageTexts += "[Page ${pageIndex + 1}]\n${result.text.trim()}"
+                                    pageTexts[pageNumber] = result.text.trim()
                                 } else {
-                                    pagesWithoutReadableText += pageIndex + 1
+                                    pagesWithoutReadableText += pageNumber
                                 }
                             } finally {
                                 bitmap.recycle()
@@ -747,47 +825,59 @@ class DocumentIngestionService(
                         } finally {
                             page.close()
                         }
-                        processedPages += 1
-                    }
-                    if (renderer.pageCount > pageLimit) {
-                        pageTexts += "[OCR LIMIT]\nOnly the first $pageLimit of ${renderer.pageCount} pages were OCR-processed. Remaining pages require separate review."
+                        ocrProcessedPages++
                     }
                 }
             }
-            val text = pageTexts.joinToString("\n\n").trim()
-            if (text.isBlank()) {
-                initial.copy(
-                    warning = "Offline OCR processed $processedPages page(s) but found no readable text. Verify the original scan manually.",
-                    ocrDerived = true
-                )
-            } else {
-                ExtractionOutcome(
-                    text = text,
-                    parserName = "Android PdfRenderer + ${ocrEngine.engineName}",
-                    pageCount = initial.pageCount,
-                    warning = buildString {
-                        append("OCR-derived text from $processedPages page(s). Verify every extracted passage against the original PDF.")
-                        if (pagesWithoutReadableText.isNotEmpty()) {
-                            append(" No readable text was detected on page(s): ")
-                            append(pagesWithoutReadableText.joinToString(", "))
-                            append(". Review those original pages manually.")
-                        }
-                        if (initial.pageCount > processedPages) {
-                            append(" Only the first $processedPages pages were processed; remaining pages require separate review.")
-                        }
-                    },
-                    ocrDerived = true,
-                    supportLevel = pdfOcrSupportLevel(
-                        totalPages = initial.pageCount,
-                        processedPages = processedPages,
-                        pagesWithoutReadableText = pagesWithoutReadableText.size
-                    )
-                )
-            }
+
+            val text = pageTexts.toSortedMap().entries.joinToString("\n\n") { (pageNumber, pageText) ->
+                "[Page $pageNumber]\n$pageText"
+            }.trim()
+            val reviewedPageCount = (initial.pdfPageTexts.keys + initial.pdfPagesRequiringOcr).distinct().size
+            val effectivePageCount = initial.pageCount.takeIf { it > 0 } ?: reviewedPageCount
+            val baseSupport = pdfOcrSupportLevel(
+                totalPages = effectivePageCount,
+                processedPages = reviewedPageCount,
+                pagesWithoutReadableText = pagesWithoutReadableText.size
+            )
+            val finalSupport = if (initial.supportLevel == FormatSupportLevel.PARTIAL_TEXT) {
+                FormatSupportLevel.PARTIAL_TEXT
+            } else baseSupport
+            val warning = buildString {
+                if (ocrProcessedPages > 0) {
+                    append("Offline OCR was used on $ocrProcessedPages page(s). Verify OCR-derived passages against the original PDF.")
+                }
+                if (pagesWithoutReadableText.isNotEmpty()) {
+                    if (isNotEmpty()) append(" ")
+                    append("No readable text was detected on page(s): ")
+                    append(pagesWithoutReadableText.joinToString(", "))
+                    append(". Review those original pages manually.")
+                }
+                if (effectivePageCount > reviewedPageCount) {
+                    if (isNotEmpty()) append(" ")
+                    append("Only $reviewedPageCount of $effectivePageCount pages were processed; remaining pages require separate review.")
+                }
+                if (initial.warning != null && !initial.warning.contains("page(s) require offline OCR")) {
+                    if (isNotEmpty()) append(" ")
+                    append(initial.warning)
+                }
+            }.ifBlank { null }
+
+            ExtractionOutcome(
+                text = text,
+                parserName = if (ocrProcessedPages > 0) "PDFBox Android + PdfRenderer + ${ocrEngine.engineName}" else initial.parserName,
+                pageCount = initial.pageCount,
+                warning = warning,
+                ocrDerived = initial.ocrDerived || ocrProcessedPages > 0,
+                supportLevel = finalSupport,
+                pdfPageTexts = pageTexts,
+                pdfPagesRequiringOcr = pagesWithoutReadableText
+            )
         }.getOrElse { error ->
             initial.copy(
                 warning = "Offline PDF OCR failed: ${error.message ?: "unknown error"}. Original PDF retained; manual transcription remains available.",
-                ocrDerived = true
+                ocrDerived = true,
+                supportLevel = FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED
             )
         }
     }
@@ -1186,35 +1276,112 @@ class DocumentIngestionService(
     }
 
     private fun inspectPdf(file: File): ExtractionOutcome {
-        var pageCount = 0
-        try {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    pageCount = renderer.pageCount
-                }
+        var fallbackPageCount = 0
+        return try {
+            require(file.length() in 1L..MAX_PDF_INPUT_BYTES) {
+                "PDF exceeds the supported ${MAX_PDF_INPUT_BYTES / (1024L * 1024L)} MB input limit."
             }
-        } catch (t: Throwable) {
-            return ExtractionOutcome(
+            val availableScratchBytes = context.cacheDir.usableSpace - PDF_CACHE_RESERVE_BYTES
+            val scratchLimit = minOf(MAX_PDF_SCRATCH_BYTES, availableScratchBytes)
+            require(scratchLimit >= 8L * 1024L * 1024L) {
+                "Not enough app-private cache space for bounded PDF parsing; OCR/manual review is required."
+            }
+
+            PdfBoxAndroidRuntime.ensureInitialized(context)
+            PDDocument.load(
+                file,
+                MemoryUsageSetting.setupTempFileOnly(scratchLimit).setTempDir(context.cacheDir)
+            ).use { document ->
+                val pageCount = document.numberOfPages
+                fallbackPageCount = pageCount
+                val pageLimit = minOf(pageCount, MAX_PDF_PAGES_PER_IMPORT)
+                val pageTexts = linkedMapOf<Int, String>()
+                val pagesRequiringOcr = mutableListOf<Int>()
+                var totalExtractedCharacters = 0
+                var textLimitReached = false
+
+                for (pageNumber in 1..pageLimit) {
+                    val remainingChars = MAX_PDF_EXTRACTED_TEXT_CHARS - totalExtractedCharacters
+                    if (remainingChars <= 0) {
+                        textLimitReached = true
+                        break
+                    }
+                    val writer = BoundedPdfTextWriter(remainingChars)
+                    val stripper = PDFTextStripper().apply {
+                        setSortByPosition(true)
+                        setStartPage(pageNumber)
+                        setEndPage(pageNumber)
+                    }
+                    stripper.writeText(document, writer)
+                    val pageText = writer.text().trim()
+                    if (pageText.isBlank()) {
+                        pagesRequiringOcr += pageNumber
+                    } else {
+                        pageTexts[pageNumber] = pageText
+                        totalExtractedCharacters += pageText.length
+                    }
+                    if (writer.wasTruncated) {
+                        textLimitReached = true
+                        break
+                    }
+                }
+
+                val processedPageCount = pageTexts.size + pagesRequiringOcr.size
+                val pageCeilingReached = pageCount > pageLimit
+                val incomplete = pageCeilingReached || textLimitReached || processedPageCount < pageCount
+                val supportLevel = when {
+                    incomplete -> FormatSupportLevel.PARTIAL_TEXT
+                    pagesRequiringOcr.isNotEmpty() -> FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED
+                    else -> FormatSupportLevel.FULL_TEXT
+                }
+                val warning = buildString {
+                    if (pagesRequiringOcr.isNotEmpty()) {
+                        append("Pages without a selectable text layer require offline OCR: ")
+                        append(pagesRequiringOcr.joinToString(", "))
+                        append(".")
+                    }
+                    if (pageCeilingReached) {
+                        if (isNotEmpty()) append(" ")
+                        append("Only the first $pageLimit of $pageCount pages were parsed; remaining pages require separate review.")
+                    }
+                    if (textLimitReached) {
+                        if (isNotEmpty()) append(" ")
+                        append("Text extraction stopped at the bounded $MAX_PDF_EXTRACTED_TEXT_CHARS-character limit.")
+                    }
+                    if (pageCount == 0) append("PDF contains no pages.")
+                }.ifBlank { null }
+
+                val pageText = pageTexts.entries.joinToString("\n\n") { (number, content) ->
+                    "[Page $number]\n$content"
+                }
+                ExtractionOutcome(
+                    text = pageText,
+                    parserName = "PDFBox-Android 2.0.27.0 page-aware text extractor",
+                    pageCount = pageCount,
+                    warning = warning,
+                    supportLevel = supportLevel,
+                    pdfPageTexts = pageTexts,
+                    pdfPagesRequiringOcr = pagesRequiringOcr
+                )
+            }
+        } catch (failure: Exception) {
+            if (fallbackPageCount == 0) {
+                fallbackPageCount = runCatching {
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PdfRenderer(pfd).use { it.pageCount }
+                    }
+                }.getOrDefault(0)
+            }
+            val ocrPages = (1..minOf(fallbackPageCount, MAX_PDF_PAGES_PER_IMPORT)).toList()
+            ExtractionOutcome(
                 text = "",
-                parserName = "Android PdfRenderer Inspector",
-                pageCount = 0,
-                warning = "PDF could not be opened (possibly password-protected or corrupted): ${t.message}",
-                supportLevel = FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED
+                parserName = "PDFBox-Android page-aware parser (fallback required)",
+                pageCount = fallbackPageCount,
+                warning = "Selectable-text PDF parsing could not complete safely (${failure.message ?: failure.javaClass.simpleName}). Offline OCR/manual review is required; no page locator is inferred from raw PDF bytes.",
+                supportLevel = FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED,
+                pdfPagesRequiringOcr = ocrPages
             )
         }
-
-        // PdfRenderer renders pages but does not expose the PDF text layer or reliable
-        // text-to-page mappings. Scanning raw PDF bytes for Tj literals is not a parser:
-        // compressed streams, font encodings and object ordering make it incomplete and
-        // can produce misleading page provenance. Fail closed and use the offline OCR
-        // path, which records the actual rendered page index for every extracted passage.
-        return ExtractionOutcome(
-            text = "",
-            parserName = "Android PdfRenderer page inspector",
-            pageCount = pageCount,
-            warning = "PDF text layer has not been parsed with a page-aware PDF parser. On-device OCR (${ocrEngine.engineName}) or manual transcription is required; no page citation is inferred from raw PDF bytes.",
-            supportLevel = FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED
-        )
     }
 
     internal fun chunkText(
