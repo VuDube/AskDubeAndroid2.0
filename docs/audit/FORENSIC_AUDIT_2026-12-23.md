@@ -288,3 +288,57 @@ Not performed or claimed:
 - No APK signing, publication or physical-device installation.
 
 **Final status:** automated integration verification is green on the tested PR merge ref; the product remains incomplete and production release remains NO-GO.
+
+
+## 11. Execution evidence update — 24 December 2026
+
+### 11.1 Verified commit and workflow evidence
+
+The integration branch has advanced through the following additional commits:
+
+- `911e600aebe55d721c77fa997c970e1e1c5f65b3`: persisted offline-only policy for research and scheduled update checks.
+- `4ecf5a12fafd4e05d74916bbf1a1506746e12bc3` and `ed83f658a65fe2b456a07ae53e0cc4a6a6cae615`: offline-policy checks for interactive update and passkey paths, with nullable-safe fail-closed handling.
+- `94b2814bd1b870c5a2ec6662d92007b25f9251c9`: policy checks for S3 connection verification and model downloads, plus update connection rechecks.
+- `f9a02ba9a8ad0371d081dc0938ccde940cb6adb8`: network-policy checks added inside S3 and OAuth provider operations.
+- `a14d7a964d853f4ce09413704b9380367e734672`: policy passed to the local model downloader and enforced at download boundaries.
+- `a2ec09946e41585b6463e762e8d0df11ae374f45`: direct SAFLII research requests now recheck the policy before opening the connection.
+- `eb03d7429270ebc4d2a1ae4ff6199023e4057346`: fail-closed regression tests for cloud provider operations when network policy is absent.
+- `4870be0c76905a20acecdfd617f1534c290d5225`: explicit Android API 28+ passkey checks and handling for Credential Manager's no-credential outcome.
+- `8c88fe2cfea6625dbfb2b579983702cc0fab4afc` and `ed599e9f605035d26942fbb15839502696185239`: forensic audit preflight rejects missing/cross-matter documents and mismatched chunk ownership before creating workflow state; invalid calendar dates no longer fall back to the current timestamp; extracted evidence is no longer labelled hash-verified without independent original-source revalidation.
+
+On commit `eb03d7429270ebc4d2a1ae4ff6199023e4057346`, the following completed runs passed:
+
+- [AskDube CI #51482675941](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/51482675941): full-history Gitleaks scan, actionlint, Cloudflare gateway tests, JVM/Robolectric tests, Android Lint and debug APK assembly.
+- [Android instrumentation #51482675944](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/51482675944): six emulator tests passed, including the isolated Room 3/SQLCipher/FTS5 probe and five vault/database security scenarios.
+- [CodeQL #51482675966](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/51482675966): Java/Kotlin and JavaScript/TypeScript analyses passed.
+
+The CI artifact for that commit contained 24 JVM/Robolectric tests (9 core, 2 UI smoke, 5 database migration/isolation, 3 parser/export and 5 forensic/crypto), all with zero failures/errors/skips. Android Lint completed successfully but reported 67 warnings, including outdated dependencies, target SDK recommendation, Credential Manager handling, API-level passkey use, unused resources, launcher icon issues and KTX opportunities. A successful lint task is not equivalent to zero lint warnings.
+
+The debug APK artifact was 74,554,828 bytes with SHA-256:
+
+`0f20e2e14a6ff49df2285d0696685c3792240cd1e35344c816d1a67f0afeda8d`
+
+This is a CI-generated **debug APK**, not a release-signed production APK. The artifact's build logs show debug signing validation only.
+
+The six emulator instrumentation tests passed on an Android 15 emulator. This is not physical Redmi 15C acceptance. The isolated Room 3 FTS5 probe does not migrate the production Room 2 database.
+
+### 11.2 Latest code changes awaiting verification
+
+The branch subsequently advanced to `ed599e9f605035d26942fbb15839502696185239`. The latest passkey and forensic changes have not yet been accepted by completed CI, instrumentation and CodeQL runs at this exact commit. The earlier passing results above must not be represented as verification of later commits.
+
+### 11.3 Remaining release blockers reconfirmed
+
+At the latest inspected source revision:
+
+- Production database remains Room 2.7.1/schema version 2 with FTS4. Room 3.0.3/FTS5 is an isolated instrumentation proof only.
+- `CactusNativeBridge.isInferenceAdapterIntegrated` remains false; model revision and quantisation remain unresolved; no production Qwen3-0.6B generation is enabled.
+- OAuth Drive/OneDrive/SharePoint/Dropbox adapter list, upload, download and delete operations still return authentication-required failures. PKCE URL construction is not a complete authorization-code/token lifecycle.
+- The SAF adapter is a functional user-selected folder connector but does not provide account-level OAuth or resumable uploads.
+- Local biometric lock exists, but this is not proof that all provider credential access and remote-storage operations are gated by biometric reauthentication.
+- WebAuthn relying-party verification remains unavailable; the gateway must remain fail-closed.
+- Production source page/paragraph provenance, full parser coverage, DOCX/PPTX/XLSX exports, complete forensic idempotency and portable key recovery remain outstanding.
+- Hilt remains absent from the app's Gradle plugin/dependency and application wiring.
+- Existing release signing configuration is guarded by environment variables and refuses an unsigned release build. No production release has been published; the actual certificate identity and current Actions secret values have not been inspected.
+- The repository still has no published GitHub Release. PR #4 remains draft and unmerged; `main` remains unchanged.
+
+**Decision remains NOT ACCEPTED FOR PRODUCTION.** Do not merge, tag or publish until all P0/P1 gates are closed and the exact release commit passes push-event CI, instrumentation, CodeQL, signing-certificate continuity checks, APK verification and sideload/upgrade acceptance.
