@@ -174,6 +174,25 @@ class DocumentParsersAndExportTest {
     }
 
     @Test
+    fun pdfInspector_neverTreatsRawPdfStringOperatorsAsVerifiedText() {
+        val tempDir = File(context.cacheDir, "pdf_provenance_tests").apply { mkdirs() }
+        val pdfFile = File(tempDir, "text-layer.pdf")
+        val pdfBytes = DraftQaAnalyzer.renderExportBytes(
+            "PDF provenance test",
+            "This is a deliberately long PDF text passage that must not be extracted from raw bytes as verified source text.",
+            ExportFormat.PDF
+        ).bytes
+        pdfFile.writeBytes(pdfBytes)
+
+        val outcome = ingestionService.extractFileForTest(pdfFile, "pdf", "application/pdf")
+
+        assertTrue("PDF extraction must not claim raw byte samples are parsed text.", outcome.text.isBlank())
+        assertEquals(FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED, outcome.supportLevel)
+        assertTrue(outcome.warning.orEmpty().contains("page-aware PDF parser") ||
+            outcome.warning.orEmpty().contains("could not be opened"))
+    }
+
+    @Test
     fun chunker_neverInventsPageNumbersAndHonoursExplicitOcrPageMarkers() {
         val hash = "a".repeat(64)
         val located = ingestionService.chunkText(
