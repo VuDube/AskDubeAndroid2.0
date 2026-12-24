@@ -93,6 +93,12 @@ Cloudflare documents a Workers Free allowance of 100,000 requests/day and 10 ms 
 - https://developers.cloudflare.com/workers/platform/limits/
 - https://developers.cloudflare.com/workers/best-practices/
 
+### Android update endpoint and artifact-publication hardening
+
+The Android client accepts only the exact HTTPS manifest route `/v1/updates/latest` and APK route `/v1/updates/apk` on the same configured gateway origin. It rejects query strings, fragments, user-info credentials, alternate paths and non-standard ports.
+
+APK downloads are written to a unique temporary file. Size, SHA-256, package ID, version name/code and pinned signing-certificate checks complete against that temporary artifact before it is atomically moved into the FileProvider-visible update directory. A failed or interrupted transfer deletes the temporary file and does not publish a partial APK to the installer.
+
 ### Required release/update security checks
 
 - HTTPS only; no cleartext update endpoints.

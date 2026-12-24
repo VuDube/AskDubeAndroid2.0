@@ -14,6 +14,9 @@ import com.askdube.core.storage.OAuthDriveConfig
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
 import com.askdube.core.update.AppUpdateManager
+import com.askdube.core.update.validateUpdateManifestEndpoint
+import com.askdube.core.update.validateUpdateDownloadEndpoint
+import java.net.URI
 import com.askdube.core.ai.validateModelDownloadResponse
 import com.askdube.core.ai.shouldRecheckModelDownloadNetworkPolicy
 import com.askdube.core.ai.MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES
@@ -38,6 +41,46 @@ class AskDubeCoreUnitTest {
     fun offlineOnlyNetworkPolicy_failsClosedWhenEnabled() {
         assertFalse(NetworkAccessPolicy.allowsNetwork(offlineOnlyMode = true))
         assertTrue(NetworkAccessPolicy.allowsNetwork(offlineOnlyMode = false))
+    }
+
+    @Test
+    fun updateManifestEndpoint_requiresExactHttpsGatewayPathAndNoQuery() {
+        val valid = validateUpdateManifestEndpoint("https://updates.example.com/v1/updates/latest")
+        assertEquals("updates.example.com", valid.host)
+        val invalid = listOf(
+            "http://updates.example.com/v1/updates/latest",
+            "https://updates.example.com/other/v1/updates/latest",
+            "https://updates.example.com/v1/updates/latest?redirect=https://attacker.example",
+            "https://user@updates.example.com/v1/updates/latest",
+            "https://updates.example.com:8443/v1/updates/latest",
+            "https://updates.example.com/v1/updates/latest#fragment"
+        )
+        invalid.forEach { value ->
+            assertTrue("Expected endpoint rejection: $value", runCatching {
+                validateUpdateManifestEndpoint(value)
+            }.isFailure)
+        }
+    }
+
+    @Test
+    fun updateDownloadEndpoint_isRestrictedToSameGatewayAndExactRoute() {
+        val manifest = URI("https://updates.example.com/v1/updates/latest")
+        val valid = validateUpdateDownloadEndpoint("https://updates.example.com/v1/updates/apk", manifest)
+        assertEquals("/v1/updates/apk", valid.path)
+        val invalid = listOf(
+            "http://updates.example.com/v1/updates/apk",
+            "https://other.example.com/v1/updates/apk",
+            "https://updates.example.com/v1/updates/apk?url=https://attacker.example",
+            "https://updates.example.com/v1/updates/other",
+            "https://user@updates.example.com/v1/updates/apk",
+            "https://updates.example.com:8443/v1/updates/apk",
+            "https://updates.example.com/v1/updates/apk#fragment"
+        )
+        invalid.forEach { value ->
+            assertTrue("Expected download URL rejection: $value", runCatching {
+                validateUpdateDownloadEndpoint(value, manifest)
+            }.isFailure)
+        }
     }
 
     @Test

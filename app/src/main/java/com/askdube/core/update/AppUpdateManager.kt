@@ -19,6 +19,34 @@ import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 
+internal fun validateUpdateManifestEndpoint(manifestUrl: String): URI {
+    val uri = URI(manifestUrl)
+    require(
+        uri.scheme == "https" &&
+            !uri.host.isNullOrBlank() &&
+            uri.userInfo == null &&
+            uri.fragment == null &&
+            uri.query == null &&
+            uri.port in listOf(-1, 443) &&
+            uri.path == "/v1/updates/latest"
+    ) { "AskDube update manifest must use the exact HTTPS update-gateway endpoint." }
+    return uri
+}
+
+internal fun validateUpdateDownloadEndpoint(downloadUrl: String, manifestUri: URI): URI {
+    val uri = URI(downloadUrl)
+    require(
+        uri.scheme == "https" &&
+            uri.host.equals(manifestUri.host, ignoreCase = true) &&
+            uri.port == manifestUri.port &&
+            uri.userInfo == null &&
+            uri.fragment == null &&
+            uri.query == null &&
+            uri.path == "/v1/updates/apk"
+    ) { "APK download URL is outside the configured update gateway." }
+    return uri
+}
+
 data class AppUpdateManifest(
     val versionName: String,
     val versionCode: Int,
@@ -73,16 +101,7 @@ class AppUpdateManager(
             "Network access is disabled by Offline-only mode or the network policy is unavailable."
         }
 
-        val manifestUri = URI(manifestUrl)
-        require(
-            manifestUri.scheme == "https" &&
-                !manifestUri.host.isNullOrBlank() &&
-                manifestUri.userInfo == null &&
-                manifestUri.fragment == null &&
-                manifestUri.path.endsWith("/v1/updates/latest")
-        ) {
-            "AskDube update manifest must use HTTPS."
-        }
+        val manifestUri = validateUpdateManifestEndpoint(manifestUrl)
 
         check(networkAccessPolicy?.isNetworkAllowed() == true) {
             "Network access was disabled before the update manifest request."
@@ -137,13 +156,7 @@ class AppUpdateManager(
             require(Regex("^[a-f0-9]{64}$").matches(sha256)) { "Update manifest contains an invalid SHA-256 digest." }
 
             val downloadUrl = json.getString("downloadUrl")
-            val downloadUri = URI(downloadUrl)
-            require(
-                downloadUri.scheme == "https" &&
-                    downloadUri.host.equals(manifestUri.host, ignoreCase = true) &&
-                    downloadUri.userInfo == null &&
-                    downloadUri.fragment == null
-            ) { "APK download URL does not match the configured HTTPS update gateway." }
+            validateUpdateDownloadEndpoint(downloadUrl, manifestUri)
 
             val releasePageUrl = json.getString("releasePageUrl")
             val releaseUri = URI(releasePageUrl)
@@ -243,18 +256,10 @@ class AppUpdateManager(
             }
             val safeVersion = update.versionName.replace(Regex("[^A-Za-z0-9._+-]"), "_")
             val apkFile = File(directory, "AskDube-$safeVersion.apk")
-            apkFile.delete()
+            val temporaryApkFile = File.createTempFile("AskDube-$safeVersion-", ".apk.part", directory)
 
-            val downloadUri = URI(update.downloadUrl)
-            val manifestUri = URI(manifestUrl)
-            require(
-                downloadUri.scheme == "https" &&
-                    downloadUri.host.equals(manifestUri.host, ignoreCase = true) &&
-                    downloadUri.port == manifestUri.port &&
-                    downloadUri.userInfo == null &&
-                    downloadUri.fragment == null &&
-                    downloadUri.path == "/v1/updates/apk"
-            ) { "APK download URL is outside the configured update gateway." }
+            val manifestUri = validateUpdateManifestEndpoint(manifestUrl)
+            validateUpdateDownloadEndpoint(update.downloadUrl, manifestUri)
 
             check(networkAccessPolicy?.isNetworkAllowed() == true) {
                 "Network access was disabled before the APK download request."
@@ -277,7 +282,7 @@ class AppUpdateManager(
                 var downloaded = 0L
                 var lastPolicyCheckBytes = 0L
                 BufferedInputStream(connection.inputStream).use { input ->
-                    FileOutputStream(apkFile).use { output ->
+                    FileOutputStream(temporaryApkFile).use { output ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
                             val count = input.read(buffer)
@@ -307,13 +312,22 @@ class AppUpdateManager(
                 require(downloaded == update.apkSizeBytes) { "Downloaded APK size does not match the release manifest." }
                 val actualDigest = digest.digest().joinToString("") { "%02x".format(it) }
                 require(actualDigest == update.sha256) { "APK SHA-256 verification failed. Installation was blocked." }
-                verifyApkPackageIdentity(apkFile, update)
+                verifyApkPackageIdentity(temporaryApkFile, update)
             } catch (error: Throwable) {
-                apkFile.delete()
+                temporaryApkFile.delete()
                 throw error
             } finally {
                 connection.disconnect()
             }
+
+            // Publish only a fully downloaded, checksum- and signer-verified APK.
+            // The temporary file shares the destination directory for an atomic same-filesystem move.
+            java.nio.file.Files.move(
+                temporaryApkFile.toPath(),
+                apkFile.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
 
             val contentUri = FileProvider.getUriForFile(
                 context,
