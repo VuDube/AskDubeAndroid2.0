@@ -24,8 +24,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.ByteArrayInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import java.util.zip.ZipInputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = RobolectricTestApplication::class, sdk = [35])
@@ -275,6 +277,53 @@ class DocumentParsersAndExportTest {
         assertTrue(csv.contains("\"'\t=HYPERLINK"))
         assertTrue(csv.contains("\"'＝1+1\""))
         assertTrue(csv.contains("Normal \"\"quoted\"\", text"))
+    }
+
+    @Test
+    fun officeExportPackages_containRequiredPartsAndEscapeUntrustedText() {
+        val title = "Heads <script>alert(1)</script>"
+        val body = "# Heading\n\nParagraph & evidence with <untrusted> text."
+        fun unzip(bytes: ByteArray): Map<String, String> {
+            val entries = linkedMapOf<String, String>()
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    entries[entry.name] = zip.readBytes().toString(Charsets.UTF_8)
+                    zip.closeEntry()
+                }
+            }
+            return entries
+        }
+
+        val docx = DraftQaAnalyzer.renderExportBytes(title, body, ExportFormat.DOCX)
+        val docxParts = unzip(docx.bytes)
+        assertTrue(docxParts.containsKey("[Content_Types].xml"))
+        assertTrue(docxParts.containsKey("_rels/.rels"))
+        assertTrue(docxParts.containsKey("word/document.xml"))
+        assertTrue(docxParts.getValue("word/document.xml").contains("&lt;script&gt;"))
+        assertTrue(docxParts.getValue("word/document.xml").contains("Practitioner Review Required"))
+        assertEquals(64, docx.sha256Hash.length)
+
+        val xlsx = DraftQaAnalyzer.renderExportBytes(title, body, ExportFormat.XLSX)
+        val xlsxParts = unzip(xlsx.bytes)
+        assertTrue(xlsxParts.containsKey("[Content_Types].xml"))
+        assertTrue(xlsxParts.containsKey("xl/workbook.xml"))
+        assertTrue(xlsxParts.containsKey("xl/_rels/workbook.xml.rels"))
+        assertTrue(xlsxParts.containsKey("xl/worksheets/sheet1.xml"))
+        assertTrue(xlsxParts.getValue("xl/worksheets/sheet1.xml").contains("&lt;script&gt;"))
+        assertEquals(64, xlsx.sha256Hash.length)
+
+        val pptx = DraftQaAnalyzer.renderExportBytes(title, body, ExportFormat.PPTX)
+        val pptxParts = unzip(pptx.bytes)
+        assertTrue(pptxParts.containsKey("[Content_Types].xml"))
+        assertTrue(pptxParts.containsKey("ppt/presentation.xml"))
+        assertTrue(pptxParts.containsKey("ppt/_rels/presentation.xml.rels"))
+        assertTrue(pptxParts.containsKey("ppt/slideMasters/slideMaster1.xml"))
+        assertTrue(pptxParts.containsKey("ppt/slideLayouts/slideLayout1.xml"))
+        assertTrue(pptxParts.containsKey("ppt/theme/theme1.xml"))
+        assertTrue(pptxParts.containsKey("ppt/slides/slide1.xml"))
+        assertTrue(pptxParts.getValue("ppt/slides/slide1.xml").contains("&lt;script&gt;"))
+        assertEquals(64, pptx.sha256Hash.length)
     }
 
     @Test

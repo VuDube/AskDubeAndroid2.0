@@ -10,6 +10,12 @@ The Android `PdfRenderer` API renders PDF pages but does not provide a reliable 
 
 A production-quality selectable-text PDF parser with source-page mapping remains a separate acceptance requirement. Until integrated and validated, the safe OCR/manual-review path takes precedence over guessed text or page citations.
 
+## Office export formats
+
+AskDube provides dependency-light Office Open XML export generation for DOCX, XLSX and PPTX in addition to PDF, Markdown, TXT, HTML, RTF and CSV. DOCX includes a WordprocessingML main document part, XLSX includes a workbook and inline-string worksheet, and PPTX includes a presentation, slide, master, blank layout and theme. All user-derived text is XML-escaped; spreadsheet cells use inline strings rather than formulas. Exports carry the practitioner-review notice and a SHA-256 digest through the common export result.
+
+The current automated tests assert required package parts, safe text escaping and output checksums. They do not replace validation in Microsoft Office/LibreOffice on physical target devices, complex-document layout testing, or large-export memory profiling. Exports remain review drafts and do not imply legal approval.
+
 ## 2. Prompt-Injection Guard & Verified Citations
 `PromptInjectionSanitizer` scans retrieved chunks for imperative override phrases (`ignore previous instructions`, `reveal system prompt`, etc.) and tags untrusted passages cleanly before synthesis.
 `CitationValidator` marks a citation verified only when the persisted chunk/document IDs match, the stored SHA-256 is a valid 64-character digest, the 12–64-character hexadecimal prefix matches, and the complete normalised 12–500-character excerpt is present in the stored chunk. Regression tests cover blank excerpts and weak prefixes; CI acceptance remains pending.
