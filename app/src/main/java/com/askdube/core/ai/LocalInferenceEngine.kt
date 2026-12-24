@@ -6,6 +6,7 @@ import com.askdube.core.common.DeviceTelemetry
 import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.database.OperatingMode
+import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.prompts.SkillRegistry
 import com.askdube.core.rag.LocalRagEngine
 import com.askdube.core.rag.PromptInjectionSanitizer
@@ -95,8 +96,15 @@ object CactusNativeBridge {
 
 class LocalInferenceManager(
     private val context: Context,
-    private val ragEngine: LocalRagEngine
+    private val ragEngine: LocalRagEngine,
+    private val networkAccessPolicy: NetworkAccessPolicy? = null
 ) {
+    private suspend fun requireNetworkAccess() {
+        check(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Model downloads are blocked because network permission is unavailable or Offline-only mode is enabled."
+        }
+    }
+
     private val descriptor = ModelDescriptor()
     private val modelsDir: File by lazy { File(context.filesDir, "models").apply { mkdirs() } }
     private var downloadJob: Job? = null
@@ -172,6 +180,7 @@ class LocalInferenceManager(
         expectedSha256: String? = descriptor.expectedSha256
     ): Result<Unit> = withContext(Dispatchers.IO) {
             runCatching {
+                requireNetworkAccess()
                 require(descriptor.artifactValidated) {
                     "Model download is disabled until the exact Cactus-compatible Qwen3 artifact, revision, licence and ARM64 runtime compatibility have been verified."
                 }
@@ -203,6 +212,7 @@ class LocalInferenceManager(
                     lastUpdatedAt = DateTimeUtils.nowMillis()
                 )
 
+                requireNetworkAccess()
                 val conn = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 10000

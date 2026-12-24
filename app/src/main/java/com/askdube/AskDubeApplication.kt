@@ -95,7 +95,11 @@ class AskDubeApplication : Application() {
                     openedDatabase
                 )
                 ragEngine = LocalRagEngine(openedDatabase.documentDao())
-                inferenceManager = LocalInferenceManager(this@AskDubeApplication, ragEngine)
+                inferenceManager = LocalInferenceManager(
+                    this@AskDubeApplication,
+                    ragEngine,
+                    NetworkAccessPolicy(preferencesRepository)
+                )
                 researchService = LegalResearchService(
                     openedDatabase.draftingAndResearchDao(),
                     NetworkAccessPolicy(preferencesRepository)
