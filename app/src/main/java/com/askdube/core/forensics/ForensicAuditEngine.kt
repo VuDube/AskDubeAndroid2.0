@@ -26,6 +26,7 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.Locale
 
 data class ForensicAuditSummary(
@@ -531,7 +532,7 @@ class ForensicAuditEngine(
         )
         textDateRegex.find(text)?.let { match ->
             val raw = match.value
-            val fmt = DateTimeFormatter.ofPattern("d MMMM uuuu", Locale.ENGLISH)
+            val fmt = DateTimeFormatter.ofPattern("d MMMM uuuu", Locale.ENGLISH).withResolverStyle(ResolverStyle.STRICT)
             val epoch = runCatching {
                 LocalDate.parse(raw.lowercase().replaceFirstChar { it.uppercase() }, fmt)
                     .atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
