@@ -194,7 +194,7 @@ object SafStorageProvider {
  */
 /** Accept only opaque object keys minted by AskDube; reject traversal and URL syntax. */
 internal fun isValidS3ObjectKey(objectKey: String): Boolean =
-    objectKey.matches(Regex("^askdube/(?:unassigned|[a-f0-9]{12})/[0-9a-fA-F-]{36}\\.akd1$")) &&
+    objectKey.matches(Regex("^askdube/(?:unassigned|[a-f0-9]{12})/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\.akd1$")) &&
         !objectKey.contains("..")
 class S3CompatibleStorageProvider(
     private val config: S3ProviderConfig,

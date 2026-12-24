@@ -62,6 +62,8 @@ class AskDubeCoreUnitTest {
         assertFalse(isValidS3ObjectKey("askdube/../../secrets.akd1"))
         assertFalse(isValidS3ObjectKey("https://attacker.invalid/object.akd1"))
         assertFalse(isValidS3ObjectKey("askdube/012345abcdef/object.akd1?delete=true"))
+        assertFalse(isValidS3ObjectKey("askdube/012345abcdef/123e4567e89b12d3a456426614174000.akd1"))
+        assertFalse(isValidS3ObjectKey("askdube/012345abcdef/123e4567-e89b-12d3-a456-42661417400z.akd1"))
     }
     @Test
     fun oauthProvider_deniesRemoteOperationsWhenNetworkPolicyIsNotInjected() = runBlocking {
