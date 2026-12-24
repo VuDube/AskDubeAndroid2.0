@@ -119,7 +119,7 @@ interface DocumentDao {
             """
             SELECT dc.*
             FROM document_chunks AS dc
-            JOIN document_chunks_fts AS fts ON dc.rowid = fts.rowid
+            JOIN document_chunks_fts ON dc.rowid = document_chunks_fts.rowid
             WHERE document_chunks_fts MATCH ?
               AND (? IS NULL OR dc.matterId = ?)
             ORDER BY bm25(document_chunks_fts), dc.chunkIndex
