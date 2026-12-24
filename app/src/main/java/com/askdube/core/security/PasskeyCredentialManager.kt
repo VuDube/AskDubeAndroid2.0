@@ -1,12 +1,14 @@
 package com.askdube.core.security
 
 import android.app.Activity
+import android.os.Build
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.CreatePublicKeyCredentialResponse
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetPublicKeyCredentialOption
 import androidx.credentials.PublicKeyCredential
+import androidx.credentials.exceptions.NoCredentialException
 import com.askdube.core.datastore.NetworkAccessPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,6 +49,9 @@ object PasskeyCredentialManager {
         practitionerDisplayName: String,
         networkAccessPolicy: NetworkAccessPolicy? = null
     ): Result<PasskeyRegistrationOutcome> = runCatching {
+        require(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            "Android 9 (API 28) or later is required for passkey registration."
+        }
         require(networkAccessPolicy?.isNetworkAllowed() == true) {
             "Passkey network access is disabled by Offline-only mode or the network policy is unavailable."
         }
@@ -102,6 +107,9 @@ object PasskeyCredentialManager {
         gatewayBaseUrl: String,
         networkAccessPolicy: NetworkAccessPolicy? = null
     ): Result<String> = runCatching {
+        require(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            "Android 9 (API 28) or later is required for passkey sign-in."
+        }
         require(networkAccessPolicy?.isNetworkAllowed() == true) {
             "Passkey network access is disabled by Offline-only mode or the network policy is unavailable."
         }
@@ -118,7 +126,14 @@ object PasskeyCredentialManager {
         val getReq = GetCredentialRequest(
             listOf(GetPublicKeyCredentialOption(requestJson = requestOptionsJson))
         )
-        val result = manager.getCredential(activity, getReq)
+        val result = try {
+            manager.getCredential(activity, getReq)
+        } catch (noCredential: NoCredentialException) {
+            throw IllegalStateException(
+                "No passkey is available for this relying party on this device.",
+                noCredential
+            )
+        }
         val credential = result.credential as? PublicKeyCredential
             ?: error("Credential Manager did not return a PublicKeyCredential.")
 
