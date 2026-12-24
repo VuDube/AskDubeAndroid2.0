@@ -30,7 +30,7 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -361,7 +361,7 @@ fun ChatScreen(
 
                                         if (citations.isNotEmpty()) {
                                             Text(
-                                                text = "Verified Local Citations",
+                                                text = "Retrieved Local Source Passages",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -373,11 +373,11 @@ fun ChatScreen(
                                                     AssistChip(
                                                         onClick = { inspectedCitation = cit },
                                                         leadingIcon = {
-                                                            Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
                                                         },
                                                         label = {
                                                             Text(
-                                                                "${cit.documentTitle} (p.${cit.pageNumber})",
+                                                                "${cit.documentTitle}${cit.pageNumber.takeIf { it > 0 }?.let { " (p.$it)" } ?: " (page unavailable)"}",
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
@@ -534,12 +534,19 @@ fun ChatScreen(
             ) {
                 Text("Source Citation Detail", style = MaterialTheme.typography.titleMedium)
                 StatusBadge(
-                    label = if (cit.ocrDerived) "OCR-Derived (Verify)" else "Verified Local Chunk",
-                    tone = if (cit.ocrDerived) BadgeTone.WARNING else BadgeTone.SUCCESS
+                    label = when {
+                        !cit.verifiedInLocalStore -> "Stored Match Not Confirmed"
+                        cit.ocrDerived -> "OCR-Derived (Verify Original)"
+                        else -> "Stored Chunk Matched"
+                    },
+                    tone = if (cit.verifiedInLocalStore && !cit.ocrDerived) BadgeTone.INFO else BadgeTone.WARNING
                 )
                 Text("Document: ${cit.documentTitle}", fontWeight = FontWeight.SemiBold)
-                Text("Locator: Page ${cit.pageNumber}, ${cit.paragraphRange}", style = MaterialTheme.typography.bodySmall)
-                Text("SHA-256 Prefix: ${cit.sha256Prefix}", style = MaterialTheme.typography.labelSmall)
+                Text(
+                    "Locator: ${cit.pageNumber.takeIf { it > 0 }?.let { "Page $it; " } ?: "Page locator unavailable; "}${cit.paragraphRange}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text("Recorded source digest prefix: ${cit.sha256Prefix} (not revalidated in this view)", style = MaterialTheme.typography.labelSmall)
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     shape = RoundedCornerShape(10.dp)

@@ -1,12 +1,15 @@
 package com.askdube.core.security
 
 import android.app.Activity
+import android.os.Build
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.CreatePublicKeyCredentialResponse
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetPublicKeyCredentialOption
 import androidx.credentials.PublicKeyCredential
+import androidx.credentials.exceptions.NoCredentialException
+import com.askdube.core.datastore.NetworkAccessPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -15,6 +18,7 @@ import java.net.URL
 
 enum class PasskeyBackendState {
     BACKEND_NOT_CONFIGURED,
+    VERIFICATION_UNAVAILABLE,
     READY_FOR_REGISTRATION,
     REGISTERED
 }
@@ -34,14 +38,23 @@ object PasskeyCredentialManager {
 
     fun inspectBackendState(gatewayBaseUrl: String, hasRegisteredPasskey: Boolean): PasskeyBackendState {
         if (gatewayBaseUrl.isBlank()) return PasskeyBackendState.BACKEND_NOT_CONFIGURED
-        return if (hasRegisteredPasskey) PasskeyBackendState.REGISTERED else PasskeyBackendState.READY_FOR_REGISTRATION
+        // A configured URL is not proof that a WebAuthn relying party can verify credentials.
+        // The current gateway intentionally fails closed, so local credential records are not trusted.
+        return PasskeyBackendState.VERIFICATION_UNAVAILABLE
     }
 
     suspend fun registerPasskey(
         activity: Activity,
         gatewayBaseUrl: String,
-        practitionerDisplayName: String
+        practitionerDisplayName: String,
+        networkAccessPolicy: NetworkAccessPolicy? = null
     ): Result<PasskeyRegistrationOutcome> = runCatching {
+        require(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            "Android 9 (API 28) or later is required for passkey registration."
+        }
+        require(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Passkey network access is disabled by Offline-only mode or the network policy is unavailable."
+        }
         require(gatewayBaseUrl.startsWith("https://")) {
             "A valid HTTPS relying-party gateway URL must be configured in Settings before passkey registration."
         }
@@ -59,14 +72,28 @@ object PasskeyCredentialManager {
         val request = CreatePublicKeyCredentialRequest(requestJson = challengeOptionsJson)
         val response = manager.createCredential(activity, request) as CreatePublicKeyCredentialResponse
 
+        require(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Passkey network access was disabled before registration verification."
+        }
         val verifyResult = postVerification(
             endpoint = "${gatewayBaseUrl.trimEnd('/')}/v1/auth/passkeys/register/verify",
             payload = JSONObject()
                 .put("credentialJson", response.registrationResponseJson)
                 .toString()
         )
-        val credentialId = JSONObject(verifyResult).optString("credentialId")
-            .ifBlank { JSONObject(response.registrationResponseJson).optString("id", "rp-credential") }
+        val verification = JSONObject(verifyResult)
+        if (!verification.optBoolean("ok", false) || !verification.optBoolean("verified", false)) {
+            error(
+                verification.optString(
+                    "error",
+                    "The relying-party server did not cryptographically verify this passkey registration."
+                )
+            )
+        }
+        val credentialId = verification.optString("credentialId")
+        require(credentialId.isNotBlank()) {
+            "The relying-party server did not return a persisted credential identifier."
+        }
 
         PasskeyRegistrationOutcome(
             credentialId = credentialId,
@@ -77,8 +104,15 @@ object PasskeyCredentialManager {
 
     suspend fun authenticateWithPasskey(
         activity: Activity,
-        gatewayBaseUrl: String
+        gatewayBaseUrl: String,
+        networkAccessPolicy: NetworkAccessPolicy? = null
     ): Result<String> = runCatching {
+        require(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            "Android 9 (API 28) or later is required for passkey sign-in."
+        }
+        require(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Passkey network access is disabled by Offline-only mode or the network policy is unavailable."
+        }
         require(gatewayBaseUrl.startsWith("https://")) {
             "A valid HTTPS relying-party gateway URL must be configured before passkey sign-in."
         }
@@ -92,10 +126,20 @@ object PasskeyCredentialManager {
         val getReq = GetCredentialRequest(
             listOf(GetPublicKeyCredentialOption(requestJson = requestOptionsJson))
         )
-        val result = manager.getCredential(activity, getReq)
+        val result = try {
+            manager.getCredential(activity, getReq)
+        } catch (noCredential: NoCredentialException) {
+            throw IllegalStateException(
+                "No passkey is available for this relying party on this device.",
+                noCredential
+            )
+        }
         val credential = result.credential as? PublicKeyCredential
             ?: error("Credential Manager did not return a PublicKeyCredential.")
 
+        require(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Passkey network access was disabled before sign-in verification."
+        }
         val verifyBody = postVerification(
             endpoint = "${gatewayBaseUrl.trimEnd('/')}/v1/auth/passkeys/login/verify",
             payload = JSONObject()
@@ -103,10 +147,19 @@ object PasskeyCredentialManager {
                 .toString()
         )
         val verifyObj = JSONObject(verifyBody)
-        if (!verifyObj.optBoolean("ok", false)) {
-            error("Relying-party gateway rejected passkey assertion.")
+        if (!verifyObj.optBoolean("ok", false) || !verifyObj.optBoolean("verified", false)) {
+            error(
+                verifyObj.optString(
+                    "error",
+                    "The relying-party server did not cryptographically verify this passkey assertion."
+                )
+            )
         }
-        verifyObj.optString("credentialId").ifBlank { "verified-passkey" }
+        verifyObj.optString("credentialId").also { id ->
+            require(id.isNotBlank()) {
+                "The relying-party server did not return a verified credential identifier."
+            }
+        }
     }
 
     private suspend fun fetchChallenge(endpoint: String, payload: String): String = withContext(Dispatchers.IO) {

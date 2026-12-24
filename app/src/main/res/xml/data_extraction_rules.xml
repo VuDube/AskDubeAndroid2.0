@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
+        <!-- Exclude the complete app-private database, filesDir (vault and DataStore), and preferences. -->
         <exclude domain="database" path="." />
-        <exclude domain="file" path="matters/" />
-        <exclude domain="file" path="vault/" />
+        <exclude domain="file" path="." />
         <exclude domain="sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
+        <!-- A Keystore-wrapped database key must not migrate without its protected vault/recovery flow. -->
         <exclude domain="database" path="." />
-        <exclude domain="file" path="matters/" />
-        <exclude domain="file" path="vault/" />
+        <exclude domain="file" path="." />
+        <exclude domain="sharedpref" path="." />
     </device-transfer>
 </data-extraction-rules>

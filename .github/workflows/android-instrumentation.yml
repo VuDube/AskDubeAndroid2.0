@@ -1,0 +1,85 @@
+name: Android Native Instrumentation Tests
+
+on:
+  # A merge to main must receive the same native instrumentation gate as a PR.
+  # The release workflow checks for a successful push-event run on the exact release SHA.
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - "app/src/main/**"
+      - "app/src/androidTest/**"
+      - "app/build.gradle.kts"
+      - "gradle/libs.versions.toml"
+      - ".github/workflows/android-instrumentation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: askdube-android-instrumentation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sqlcipher-instrumentation:
+    name: SQLCipher Room migration on Android emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # pinned release
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # pinned release
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # pinned release
+
+      - name: Enable KVM access for Android emulator
+        run: |
+          set -euo pipefail
+          if [[ ! -e /dev/kvm ]]; then
+            echo "::error::This runner does not expose /dev/kvm; refusing a prohibitively slow software-emulator run."
+            exit 1
+          fi
+          sudo chmod 0666 /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+          ls -l /dev/kvm
+
+      - name: Run native SQLCipher instrumentation tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # pinned release
+        timeout-minutes: 35
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          disable-linux-hw-accel: false
+          emulator-boot-timeout: 600
+          cores: 4
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-metrics -camera-back none
+          # The runner invokes script lines in separate /bin/sh processes.
+          # Keep status capture, report output, logcat and exit in ONE physical line.
+          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace > "$GITHUB_WORKSPACE/android-instrumentation-gradle.log" 2>&1; gradle_exit=$?; cat "$GITHUB_WORKSPACE/android-instrumentation-gradle.log"; adb logcat -d > "$GITHUB_WORKSPACE/android-instrumentation-logcat.txt" 2>&1 || true; exit "$gradle_exit"
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
+
+      - name: Upload Android instrumentation reports and logcat
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned release
+        with:
+          name: askdube-android-instrumentation-${{ github.run_number }}
+          if-no-files-found: warn
+          path: |
+            android-instrumentation-gradle.log
+            android-instrumentation-logcat.txt
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/
+            app/build/test-results/

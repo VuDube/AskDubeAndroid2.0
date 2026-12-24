@@ -6,6 +6,7 @@ import android.net.Uri
 import com.askdube.core.common.AppError
 import com.askdube.core.common.DateTimeUtils
 import com.askdube.core.database.DocumentEntity
+import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.security.KeystoreCryptoManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -73,7 +74,25 @@ class LocalEncryptedVaultStorageProvider(
     private val context: Context
 ) : DocumentStorageProvider {
     override val providerId: String = "local_encrypted_vault"
-    private val encVaultDir: File by lazy { File(context.filesDir, "encrypted_vault").apply { mkdirs() } }
+    private val encVaultDir: File by lazy {
+        File(context.filesDir, "encrypted_vault").apply {
+            check(isDirectory || mkdirs()) { "Unable to create the private encrypted vault directory." }
+        }
+    }
+
+    /**
+     * Resolve only application-generated opaque object names. Never allow caller-controlled
+     * path components to escape the encrypted vault directory.
+     */
+    private fun resolveVaultObjectFile(objectKey: String): File {
+        require(objectKey.matches(Regex("(?i)^obj_[a-f0-9]{32}\\.akd1$"))) {
+            "Invalid encrypted vault object key."
+        }
+        val root = encVaultDir.canonicalFile
+        val candidate = File(root, objectKey).canonicalFile
+        require(candidate.parentFile == root) { "Encrypted vault object path is outside the vault." }
+        return candidate
+    }
 
     override suspend fun verifyConnection(): Result<String> = runCatching {
         val status = KeystoreCryptoManager.ensureMasterKey()
@@ -83,16 +102,18 @@ class LocalEncryptedVaultStorageProvider(
 
     override suspend fun listObjects(prefix: String): Result<List<RemoteObjectDescriptor>> = withContext(Dispatchers.IO) {
         runCatching {
-            encVaultDir.listFiles()?.map { f ->
-                RemoteObjectDescriptor(
-                    objectKey = f.name,
-                    displayName = f.name,
-                    sizeBytes = f.length(),
-                    eTagOrHash = f.inputStream().use { KeystoreCryptoManager.sha256Stream(it) },
-                    lastModifiedLabel = DateTimeUtils.formatDateTime(f.lastModified()),
-                    encryptedEnvelope = true
-                )
-            } ?: emptyList()
+            encVaultDir.listFiles()
+                ?.filter { it.isFile && it.name.matches(Regex("(?i)^obj_[a-f0-9]{32}\\.akd1$")) && it.name.startsWith(prefix) }
+                ?.map { f ->
+                    RemoteObjectDescriptor(
+                        objectKey = f.name,
+                        displayName = f.name,
+                        sizeBytes = f.length(),
+                        eTagOrHash = f.inputStream().use { KeystoreCryptoManager.sha256Stream(it) },
+                        lastModifiedLabel = DateTimeUtils.formatDateTime(f.lastModified()),
+                        encryptedEnvelope = true
+                    )
+                } ?: emptyList()
         }
     }
 
@@ -104,8 +125,15 @@ class LocalEncryptedVaultStorageProvider(
         runCatching {
             val opaqueKey = "obj_${UUID.randomUUID().toString().replace("-", "")}.akd1"
             val sealed = KeystoreCryptoManager.encryptEnvelope(plaintextBytes, explicitKek).getOrThrow()
-            val target = File(encVaultDir, opaqueKey)
-            target.writeBytes(sealed)
+            val target = resolveVaultObjectFile(opaqueKey)
+            check(!target.exists()) { "Encrypted vault object already exists." }
+            val temporary = File(encVaultDir, ".${opaqueKey}.${UUID.randomUUID()}.tmp")
+            try {
+                temporary.writeBytes(sealed)
+                check(temporary.renameTo(target)) { "Unable to commit encrypted vault object atomically." }
+            } finally {
+                temporary.delete()
+            }
             RemoteObjectDescriptor(
                 objectKey = opaqueKey,
                 displayName = opaqueKey,
@@ -122,15 +150,16 @@ class LocalEncryptedVaultStorageProvider(
         explicitKek: SecretKey?
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
-            val file = File(encVaultDir, objectKey)
-            if (!file.exists()) throw AppError.InvalidFile("Encrypted vault object not found.")
+            val file = resolveVaultObjectFile(objectKey)
+            if (!file.isFile) throw AppError.InvalidFile("Encrypted vault object not found.")
             KeystoreCryptoManager.decryptEnvelope(file.readBytes(), explicitKek).getOrThrow()
         }
     }
 
     override suspend fun deleteRemoteObject(objectKey: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            File(encVaultDir, objectKey).delete()
+            val file = resolveVaultObjectFile(objectKey)
+            if (file.exists()) check(file.delete()) { "Unable to delete encrypted vault object." }
             Unit
         }
     }
@@ -163,10 +192,22 @@ object SafStorageProvider {
  * implementing AWS Signature Version 4 and client-side AKD1 envelope AES-256-GCM encryption
  * prior to HTTPS upload, using opaque object keys without client/matter plaintext leakage.
  */
+/** Accept only opaque object keys minted by AskDube; reject traversal and URL syntax. */
+internal fun isValidS3ObjectKey(objectKey: String): Boolean =
+    objectKey.matches(Regex("^askdube/(?:unassigned|[a-f0-9]{12})/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\.akd1$")) &&
+        !objectKey.contains("..")
 class S3CompatibleStorageProvider(
-    private val config: S3ProviderConfig
+    private val config: S3ProviderConfig,
+    private val networkAccessPolicy: NetworkAccessPolicy? = null
 ) : DocumentStorageProvider {
     override val providerId: String = config.providerId
+
+    /** Remote storage is denied unless the persisted global network policy is explicitly supplied and allows it. */
+    private suspend fun requireNetworkAccess() {
+        check(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Remote cloud storage is blocked because network permission is unavailable or Offline-only mode is enabled."
+        }
+    }
 
     fun buildOpaqueObjectKey(matterId: String?): String {
         val matterTag = if (matterId.isNullOrBlank()) {
@@ -179,6 +220,7 @@ class S3CompatibleStorageProvider(
 
     override suspend fun verifyConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            requireNetworkAccess()
             require(config.endpoint.startsWith("https://")) { "S3 endpoint must use HTTPS." }
             require(config.bucket.isNotBlank() && config.accessKeyId.isNotBlank() && config.secretAccessKey.isNotBlank()) {
                 "Bucket, Access Key ID, and Secret Access Key are required."
@@ -209,6 +251,7 @@ class S3CompatibleStorageProvider(
 
     override suspend fun listObjects(prefix: String): Result<List<RemoteObjectDescriptor>> = withContext(Dispatchers.IO) {
         runCatching {
+            requireNetworkAccess()
             val query = if (prefix.isBlank()) "list-type=2&max-keys=50" else "list-type=2&max-keys=50&prefix=${prefix}"
             val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}?$query"
             val headers = signAwsV4("GET", urlStr, sha256Hex(ByteArray(0)))
@@ -232,6 +275,7 @@ class S3CompatibleStorageProvider(
         explicitKek: SecretKey?
     ): Result<RemoteObjectDescriptor> = withContext(Dispatchers.IO) {
         runCatching {
+            requireNetworkAccess()
             val sealed = KeystoreCryptoManager.encryptEnvelope(plaintextBytes, explicitKek).getOrThrow()
             val opaqueKey = buildOpaqueObjectKey(doc.matterId)
             val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}/$opaqueKey"
@@ -272,7 +316,9 @@ class S3CompatibleStorageProvider(
         explicitKek: SecretKey?
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
-            val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}/${objectKey.trimStart('/')}"
+            requireNetworkAccess()
+            require(isValidS3ObjectKey(objectKey)) { "Invalid AskDube encrypted object key." }
+            val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}/$objectKey"
             val headers = signAwsV4("GET", urlStr, sha256Hex(ByteArray(0)))
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -290,7 +336,9 @@ class S3CompatibleStorageProvider(
 
     override suspend fun deleteRemoteObject(objectKey: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}/${objectKey.trimStart('/')}"
+            requireNetworkAccess()
+            require(isValidS3ObjectKey(objectKey)) { "Invalid AskDube encrypted object key." }
+            val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}/$objectKey"
             val headers = signAwsV4("DELETE", urlStr, sha256Hex(ByteArray(0)))
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "DELETE"
@@ -403,9 +451,16 @@ class S3CompatibleStorageProvider(
  * Strictly requires valid public client ID + OAuth bearer token; never embeds OAuth client secrets.
  */
 class OAuthCloudDriveAdapter(
-    private val config: OAuthDriveConfig
+    private val config: OAuthDriveConfig,
+    private val networkAccessPolicy: NetworkAccessPolicy? = null
 ) : DocumentStorageProvider {
     override val providerId: String = config.providerId
+
+    private suspend fun requireNetworkAccess() {
+        check(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "OAuth cloud access is blocked because network permission is unavailable or Offline-only mode is enabled."
+        }
+    }
 
     fun buildPkceAuthorizationUrl(codeChallenge: String, redirectUri: String): Result<String> = runCatching {
         require(config.clientId.isNotBlank()) { "Public OAuth Client ID is not configured for ${config.providerId}." }
@@ -422,6 +477,7 @@ class OAuthCloudDriveAdapter(
 
     override suspend fun verifyConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            requireNetworkAccess()
             if (config.clientId.isBlank() || config.accessToken.isBlank()) {
                 throw AppError.AuthenticationRequired(
                     "${config.providerId} requires OAuth 2.0 PKCE consent with a registered Client ID."

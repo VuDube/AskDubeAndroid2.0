@@ -1,3 +1,12 @@
+import java.security.MessageDigest
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -9,11 +18,68 @@ val releaseKeystorePath: String? = System.getenv("RELEASE_KEYSTORE_PATH")
 val releaseKeystorePassword: String? = System.getenv("RELEASE_KEYSTORE_PASSWORD")
 val releaseKeyAlias: String? = System.getenv("RELEASE_KEY_ALIAS")
 val releaseKeyPassword: String? = System.getenv("RELEASE_KEY_PASSWORD")
+val updateManifestUrl = System.getenv("ASKDUBE_UPDATE_MANIFEST_URL")?.trim().orEmpty()
+val escapedUpdateManifestUrl = updateManifestUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+val releaseCertSha256 = System.getenv("ASKDUBE_RELEASE_CERT_SHA256")?.replace(":", "")?.uppercase().orEmpty()
+val escapedReleaseCertSha256 = releaseCertSha256.replace("\\", "\\\\").replace("\"", "\\\"")
 val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeystorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
     file(releaseKeystorePath).exists()
+
+abstract class GeneratePromptIntegrityTask : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val promptAssetsDirectory: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val sourceRoot = promptAssetsDirectory.get().asFile
+        val entries = sourceRoot.walkTopDown()
+            .filter { it.isFile && it.name != "asset-integrity.sha256" }
+            .sortedBy { it.relativeTo(sourceRoot).invariantSeparatorsPath }
+            .map { file ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                    .digest(file.readBytes())
+                    .joinToString("") { byte: Byte -> "%02x".format(byte) }
+                "$digest  ${file.relativeTo(sourceRoot).invariantSeparatorsPath}"
+            }
+            .toList()
+
+        check(entries.isNotEmpty()) { "The required prompt asset directory is empty." }
+        val output = outputDirectory.get().file("prompts/asset-integrity.sha256").asFile
+        output.parentFile.mkdirs()
+        output.writeText(entries.joinToString(separator = "\n", postfix = "\n"), Charsets.UTF_8)
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val variantName = variant.name.replaceFirstChar { it.uppercase() }
+        val taskProvider = tasks.register<GeneratePromptIntegrityTask>(
+            "generate${variantName}PromptIntegrity"
+        ) {
+            promptAssetsDirectory.set(layout.projectDirectory.dir("src/main/assets/prompts"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            taskProvider,
+            GeneratePromptIntegrityTask::outputDirectory
+        )
+    }
+}
+
+val releaseBuildRequested = gradle.startParameter.taskNames.any { taskName ->
+    taskName.contains("release", ignoreCase = true)
+}
+if (releaseBuildRequested && !hasReleaseSigning) {
+    throw GradleException(
+        "Release signing is mandatory. Configure the persistent release keystore and all signing environment variables; unsigned release builds are refused."
+    )
+}
 
 android {
     namespace = "com.askdube"
@@ -27,15 +93,11 @@ android {
         versionName = System.getenv("ASKDUBE_VERSION_NAME") ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"${escapedUpdateManifestUrl}\"")
+        buildConfigField("String", "RELEASE_CERT_SHA256", "\"${escapedReleaseCertSha256}\"")
     }
 
     signingConfigs {
-        create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(releaseKeystorePath!!)
@@ -61,9 +123,8 @@ android {
                 "proguard-rules.pro"
             )
         }
-        debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
-        }
+        // Use Android Gradle Plugin's generated local debug signing config.
+        // CI must not depend on a committed or externally provisioned debug keystore.
     }
 
     compileOptions {
@@ -115,6 +176,8 @@ dependencies {
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
+    implementation(libs.sqlcipher.android)
+    implementation(libs.androidx.sqlite)
     ksp(libs.androidx.room.compiler)
 
     implementation(libs.androidx.datastore.preferences)
@@ -122,6 +185,8 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.mlkit.text.recognition)
+    implementation(libs.pdfbox.android)
 
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
@@ -134,6 +199,14 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
+
+    androidTestImplementation(libs.androidx.test.core.ktx)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.room.testing)
+    androidTestImplementation(libs.androidx.room3.runtime)
+    kspAndroidTest(libs.androidx.room3.compiler)
+    androidTestImplementation(libs.kotlinx.coroutines.test)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

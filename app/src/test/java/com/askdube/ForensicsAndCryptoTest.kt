@@ -8,9 +8,12 @@ import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.DocumentEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.forensics.ForensicAuditEngine
+import com.askdube.core.rag.CitationValidator
+import com.askdube.core.rag.VerifiedCitation
 import com.askdube.core.security.KeystoreCryptoManager
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
+import com.askdube.core.storage.LocalEncryptedVaultStorageProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -22,12 +25,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.security.SecureRandom
 import java.util.Date
 import javax.crypto.spec.SecretKeySpec
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(application = RobolectricTestApplication::class, sdk = [35])
 class ForensicsAndCryptoTest {
 
     private lateinit var context: Context
@@ -111,6 +115,148 @@ class ForensicsAndCryptoTest {
     }
 
     @Test
+    fun forensicAuditEngine_rejectsCrossMatterDocumentBeforeWritingWorkflow() = runBlocking {
+        val now = 1_700_000_000_000L
+        db.matterDao().upsertMatter(
+            MatterEntity(id = "m1", name = "Matter One", reference = "M1", type = "CIVIL", createdAt = now, updatedAt = now)
+        )
+        db.matterDao().upsertMatter(
+            MatterEntity(id = "m2", name = "Matter Two", reference = "M2", type = "CIVIL", createdAt = now, updatedAt = now)
+        )
+        db.documentDao().upsertDocument(
+            DocumentEntity(
+                id = "private-d2", matterId = "m2", title = "Other Matter",
+                fileName = "other-matter.txt", mimeType = "text/plain", extension = "txt",
+                sizeBytes = 20, sha256Hash = "a".repeat(64), createdAt = now, updatedAt = now
+            )
+        )
+
+        val engine = ForensicAuditEngine(db.documentDao(), db.matterDao(), db.forensicDao(), db.draftingAndResearchDao())
+        val result = runCatching {
+            engine.runDeterministicAudit(
+                matterId = "m1",
+                auditName = "Isolation Test",
+                selectedDocumentIds = setOf("private-d2"),
+                includeChronology = true,
+                includeFinancials = true,
+                includeObligations = true,
+                includeContradictions = true
+            )
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue(db.draftingAndResearchDao().getWorkflowRunsForMatter("m1").isEmpty())
+        assertTrue(db.forensicDao().observeEvidence("m1").first().isEmpty())
+    }
+
+    @Test
+    fun forensicAuditEngine_repeatedIdenticalRunIsIdempotent() = runBlocking {
+        val now = 1_700_000_000_000L
+        db.matterDao().upsertMatter(
+            MatterEntity(id = "m1", name = "Idempotent Matter", reference = "M1", type = "CIVIL", createdAt = now, updatedAt = now)
+        )
+        db.documentDao().upsertDocument(
+            DocumentEntity(
+                id = "d1", matterId = "m1", title = "Evidence", fileName = "evidence.txt",
+                mimeType = "text/plain", extension = "txt", sizeBytes = 100,
+                sha256Hash = "a".repeat(64), createdAt = now, updatedAt = now
+            )
+        )
+        db.documentDao().insertChunks(
+            listOf(DocumentChunkEntity(
+                chunkId = "c1", documentId = "d1", documentTitle = "evidence.txt", matterId = "m1",
+                chunkIndex = 0, pageNumber = 1, paragraphStart = 1, paragraphEnd = 1, headingPath = "Body",
+                content = "On 2024-03-15 the Respondent must pay R 500.00 under Prescription Act 68 of 1969.",
+                sha256Hash = "b".repeat(64), ocrDerived = false, createdAt = now
+            ))
+        )
+        val engine = ForensicAuditEngine(db.documentDao(), db.matterDao(), db.forensicDao(), db.draftingAndResearchDao())
+        suspend fun runAudit() = engine.runDeterministicAudit(
+            matterId = "m1", auditName = "Repeatable Audit", selectedDocumentIds = setOf("d1"),
+            includeChronology = true, includeFinancials = true, includeObligations = true, includeContradictions = true
+        )
+
+        val first = runAudit()
+        val chronologyCount = db.forensicDao().observeChronology("m1").first().size
+        val evidenceCount = db.forensicDao().observeEvidence("m1").first().size
+        val second = runAudit()
+
+        assertEquals(first.workflowRunId, second.workflowRunId)
+        assertEquals(chronologyCount, db.forensicDao().observeChronology("m1").first().size)
+        assertEquals(evidenceCount, db.forensicDao().observeEvidence("m1").first().size)
+        assertEquals(1, db.draftingAndResearchDao().getWorkflowRunsForMatter("m1").size)
+    }
+    @Test
+    fun forensicAuditEngine_invalidCalendarDatesAreNeverReplacedWithCurrentDate() {
+        val engine = ForensicAuditEngine(db.documentDao(), db.matterDao(), db.forensicDao(), db.draftingAndResearchDao())
+        assertTrue(engine.extractDateSignal("The event occurred on 2024-02-31.") == null)
+        assertTrue(engine.extractDateSignal("The event occurred on 31 February 2024.") == null)
+        assertTrue(engine.extractDateSignal("The event occurred on 2024-02-29.") != null)
+        assertTrue(engine.extractDateSignal("The event occurred on 29 February 2024.") != null)
+    }
+    @Test
+    fun citationValidator_rejectsBlankExcerptAndWeakHashPrefix() = runBlocking {
+        val hash = "a".repeat(64)
+        val chunk = DocumentChunkEntity(
+            chunkId = "citation-chunk",
+            documentId = "citation-document",
+            documentTitle = "Verified source",
+            matterId = "citation-matter",
+            chunkIndex = 0,
+            pageNumber = 1,
+            paragraphStart = 1,
+            paragraphEnd = 1,
+            headingPath = "Section 1",
+            content = "The respondent must pay the outstanding amount by the agreed due date.",
+            sha256Hash = hash,
+            ocrDerived = false,
+            createdAt = 1L
+        )
+        db.documentDao().insertChunks(listOf(chunk))
+
+        val candidates = listOf(
+            VerifiedCitation(
+                chunkId = chunk.chunkId,
+                documentId = chunk.documentId,
+                documentTitle = chunk.documentTitle,
+                pageNumber = 1,
+                paragraphRange = "extracted block 1",
+                quoteExcerpt = "",
+                sha256Prefix = hash.take(12),
+                ocrDerived = false,
+                verifiedInLocalStore = false
+            ),
+            VerifiedCitation(
+                chunkId = chunk.chunkId,
+                documentId = chunk.documentId,
+                documentTitle = chunk.documentTitle,
+                pageNumber = 1,
+                paragraphRange = "extracted block 1",
+                quoteExcerpt = "The respondent must pay the outstanding amount by the agreed due date.",
+                sha256Prefix = "",
+                ocrDerived = false,
+                verifiedInLocalStore = false
+            ),
+            VerifiedCitation(
+                chunkId = chunk.chunkId,
+                documentId = chunk.documentId,
+                documentTitle = chunk.documentTitle,
+                pageNumber = 1,
+                paragraphRange = "extracted block 1",
+                quoteExcerpt = "The respondent must pay the outstanding amount by the agreed due date.",
+                sha256Prefix = hash.take(12),
+                ocrDerived = false,
+                verifiedInLocalStore = false
+            )
+        )
+
+        val validated = CitationValidator.validateAgainstStore(candidates, db.documentDao())
+        assertFalse(validated[0].verifiedInLocalStore)
+        assertFalse(validated[1].verifiedInLocalStore)
+        assertTrue(validated[2].verifiedInLocalStore)
+    }
+
+    @Test
     fun envelopeEncryption_roundTripsAndRejectsTampering() {
         val rawKek = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val kek = SecretKeySpec(rawKek, "AES")
@@ -127,6 +273,41 @@ class ForensicsAndCryptoTest {
 
         val tampered = encrypted.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
         assertTrue(KeystoreCryptoManager.decryptEnvelope(tampered, kek).isFailure)
+
+        // Reject malformed framing before reading attacker-controlled lengths.
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(encrypted.copyOf(20), kek).isFailure)
+
+        val invalidWrapIvLength = encrypted.copyOf().also { it[4] = 11 }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidWrapIvLength, kek).isFailure)
+
+        val invalidWrappedDekLength = encrypted.copyOf().also {
+            it[17] = 0
+            it[18] = 47
+        }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidWrappedDekLength, kek).isFailure)
+
+        val invalidDataIvLength = encrypted.copyOf().also { it[67] = 11 }
+        assertTrue(KeystoreCryptoManager.decryptEnvelope(invalidDataIvLength, kek).isFailure)
+    }
+
+    @Test
+    fun localVaultRejectsPathTraversalForReadAndDelete() {
+        runBlocking {
+            val outsideVaultFile = File(context.filesDir, "outside-vault-test.txt")
+            outsideVaultFile.writeText("confidential sentinel")
+
+            try {
+                val provider = LocalEncryptedVaultStorageProvider(context)
+                val traversalKey = "../outside-vault-test.txt"
+
+                assertTrue(provider.downloadAndDecryptObject(traversalKey).isFailure)
+                assertTrue(provider.deleteRemoteObject(traversalKey).isFailure)
+                assertTrue(outsideVaultFile.exists())
+                assertEquals("confidential sentinel", outsideVaultFile.readText())
+            } finally {
+                outsideVaultFile.delete()
+            }
+        }
     }
 
     @Test
@@ -137,7 +318,7 @@ class ForensicsAndCryptoTest {
                 endpoint = "https://s3.af-south-1.amazonaws.com",
                 region = "af-south-1",
                 bucket = "askdube-vault",
-                accessKeyId = "AKIAIOSFODNN7EXAMPLE",
+                accessKeyId = "TESTACCESSKEY00000000",
                 secretAccessKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
             )
         )
@@ -152,7 +333,7 @@ class ForensicsAndCryptoTest {
             dateOverride = Date(1_700_000_000_000L)
         )
         val auth = headers["Authorization"].orEmpty()
-        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/"))
+        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=TESTACCESSKEY00000000/"))
         assertTrue(auth.contains("/af-south-1/s3/aws4_request"))
         assertTrue(headers.containsKey("x-amz-date"))
         assertTrue(headers.containsKey("x-amz-content-sha256"))

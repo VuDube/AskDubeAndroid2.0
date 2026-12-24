@@ -1,0 +1,7 @@
+# Test Strategy
+
+The repository contains 25 declared JUnit test methods across JVM/Robolectric and Android instrumentation sources: 6 core unit tests, 2 UI smoke tests, 3 database tests, 3 parser/export tests, 5 forensic/crypto tests, 5 vault instrumentation tests and 1 isolated Room 3/SQLCipher/FTS5 compatibility test. The 21 December 2026 PR merge-ref CI run passed the JVM/Robolectric test task; the Android emulator instrumentation run passed all 6 instrumentation cases. These results do not establish complete feature coverage or physical Redmi acceptance. Coverage includes core legal workflow rules, database migration/isolation, document parsing/export, forensic/crypto logic and a small UI smoke suite. Gateway tests cover validation, limited PII patterns, rate limiting, allow-listed fetch, redirect refusal, response-size limits, passkey fail-closed behaviour and release metadata.
+
+Required additional layers: full parser/OCR corpus; SQLCipher/AKD1 migration and interruption tests; Compose navigation/accessibility/destructive-action tests; gateway authentication, distributed quota and privacy tests; provider sandbox contract tests; recovery/restore drills; legal-quality benchmark with practitioner review; physical-device performance, memory, thermal, battery and offline tests.
+
+The current suite does not cover all layers. Green automated tests are necessary, not sufficient, for production acceptance.

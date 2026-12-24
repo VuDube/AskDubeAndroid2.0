@@ -6,6 +6,7 @@ import com.askdube.core.common.DeviceTelemetry
 import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.database.OperatingMode
+import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.prompts.SkillRegistry
 import com.askdube.core.rag.LocalRagEngine
 import com.askdube.core.rag.PromptInjectionSanitizer
@@ -41,15 +42,17 @@ enum class ModelLifecycleState {
 
 data class ModelDescriptor(
     val modelId: String = "Qwen3-0.6B",
-    val pinnedRevision: String = "Cactus-Compute/Qwen3-0.6B-Q4 (pinned manifest pending release digest)",
-    val runtimeName: String = "Cactus Compute Android SDK (ARM64 JNI)",
-    val quantisation: String = "Q4_0 / Cactus Quantised (ARM64)",
-    val approxSizeBytes: Long = 450_000_000L,
+    val pinnedRevision: String = "UNRESOLVED — exact Cactus-compatible model revision not pinned",
+    val runtimeName: String = "Cactus Engine native Android build (ARM64 JNI)",
+    val quantisation: String = "UNVERIFIED — final Cactus model quantisation pending",
+    val approxSizeBytes: Long = 0L,
     val minRamBytes: Long = 1_200_000_000L,
     val contextWindowTokens: Int = 2048,
-    val licence: String = "Apache-2.0 (Qwen3-0.6B)",
-    val artifactFileName: String = "qwen3-0.6b-q4.cactus",
-    val defaultSourceUrl: String = "https://huggingface.co/Cactus-Compute/Qwen3-0.6B-Instruct-GGUF/resolve/main/qwen3-0.6b-q4_k_m.gguf"
+    val licence: String = "Apache-2.0 (model family; exact artifact licence review pending)",
+    val artifactFileName: String = "qwen3-0.6b-cactus.model",
+    val defaultSourceUrl: String = "",
+    val expectedSha256: String? = null,
+    val artifactValidated: Boolean = false
 )
 
 data class InferenceStatusSnapshot(
@@ -75,22 +78,87 @@ sealed interface InferenceStreamEvent {
 }
 
 /**
- * Verifies whether Cactus Compute native JNI library (`libcactus.so`) is bundled in the APK
- * and ready for ARM64 execution. Never pretends native inference is active when absent.
+ * Detects the optional Cactus JNI library. Loading a shared library alone does not
+ * initialise a model or provide an inference API. Until a reviewed SDK adapter is
+ * integrated and exercised, inference must remain explicitly unavailable.
  */
 object CactusNativeBridge {
+    // Deliberately false: this repository does not yet contain a verified Cactus inference adapter.
+    const val isInferenceAdapterIntegrated: Boolean = false
+
     fun isNativeLibraryBundled(): Boolean {
         return runCatching {
-            System.loadLibrary("cactus")
+            System.loadLibrary("cactus_engine")
             true
         }.getOrDefault(false)
     }
 }
 
+internal data class ModelDownloadResponsePlan(
+    val appendToPartialFile: Boolean,
+    val startingBytes: Long,
+    val responseBytes: Long,
+    val totalBytes: Long
+)
+
+internal fun validateModelDownloadResponse(
+    statusCode: Int,
+    existingBytes: Long,
+    contentRange: String?,
+    contentLength: Long,
+    expectedTotalBytes: Long
+): ModelDownloadResponsePlan {
+    require(expectedTotalBytes > 0L) { "Pinned model size must be positive." }
+    require(existingBytes in 0L..expectedTotalBytes) { "Partial model size is outside the pinned artifact size." }
+
+    return when (statusCode) {
+        HttpURLConnection.HTTP_OK -> {
+            require(contentLength < 0L || contentLength == expectedTotalBytes) {
+                "Full model response length does not match the pinned artifact size."
+            }
+            ModelDownloadResponsePlan(false, 0L, expectedTotalBytes, expectedTotalBytes)
+        }
+        HttpURLConnection.HTTP_PARTIAL -> {
+            require(existingBytes > 0L) { "Unexpected partial response without a requested resume offset." }
+            val match = Regex("^bytes (\\d+)-(\\d+)/(\\d+)$").matchEntire(contentRange.orEmpty())
+                ?: error("Resumed model response has a missing or invalid Content-Range.")
+            val start = match.groupValues[1].toLong()
+            val end = match.groupValues[2].toLong()
+            val total = match.groupValues[3].toLong()
+            require(start == existingBytes) { "Resumed model response starts at the wrong byte offset." }
+            require(total == expectedTotalBytes) { "Resumed model response total differs from the pinned artifact size." }
+            require(end == expectedTotalBytes - 1L && end >= start) {
+                "Resumed model response does not cover the exact remaining artifact range."
+            }
+            val responseBytes = end - start + 1L
+            require(contentLength < 0L || contentLength == responseBytes) {
+                "Resumed model response length disagrees with Content-Range."
+            }
+            ModelDownloadResponsePlan(true, existingBytes, responseBytes, total)
+        }
+        else -> error("Model server returned unsupported HTTP status $statusCode.")
+    }
+}
+
+internal const val MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES = 1024L * 1024L
+
+internal fun shouldRecheckModelDownloadNetworkPolicy(
+    downloadedBytes: Long,
+    lastCheckedBytes: Long
+): Boolean = downloadedBytes < lastCheckedBytes ||
+    downloadedBytes - lastCheckedBytes >= MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES
+
 class LocalInferenceManager(
     private val context: Context,
-    private val ragEngine: LocalRagEngine
+    private val ragEngine: LocalRagEngine,
+    private val networkAccessPolicy: NetworkAccessPolicy? = null
 ) {
+    private suspend fun requireNetworkAccess() {
+        check(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Model downloads are blocked because network permission is unavailable or Offline-only mode is enabled."
+        }
+    }
+
     private val descriptor = ModelDescriptor()
     private val modelsDir: File by lazy { File(context.filesDir, "models").apply { mkdirs() } }
     private var downloadJob: Job? = null
@@ -119,7 +187,7 @@ class LocalInferenceManager(
 
         val state = when {
             !telemetry.isArm64Supported -> ModelLifecycleState.CONFIGURATION_UNAVAILABLE
-            exists && modelInitialisedInMemory && nativeBundled -> ModelLifecycleState.READY
+            exists && modelInitialisedInMemory && nativeBundled && CactusNativeBridge.isInferenceAdapterIntegrated -> ModelLifecycleState.READY
             exists -> ModelLifecycleState.INSTALLED
             partFile.exists() && partFile.length() > 0L -> ModelLifecycleState.DOWNLOAD_PAUSED
             else -> ModelLifecycleState.NOT_INSTALLED
@@ -133,17 +201,19 @@ class LocalInferenceManager(
             ModelLifecycleState.CONFIGURATION_UNAVAILABLE ->
                 "Device ABI (${telemetry.supportedAbis.joinToString()}) is not ARM64; Cactus ARM64 inference unavailable."
             ModelLifecycleState.READY ->
-                "Model loaded in RAM (${DateTimeUtils.formatBytes(modelFile.length())}) • Cactus JNI active."
-            ModelLifecycleState.INSTALLED ->
-                if (nativeBundled) {
-                    "Model bundle verified locally (${DateTimeUtils.formatBytes(modelFile.length())}). Tap Initialise to load."
-                } else {
-                    "Model artifact present (${DateTimeUtils.formatBytes(modelFile.length())}), awaiting Cactus Compute native AAR/JNI library integration."
-                }
+                "Model loaded in RAM (${DateTimeUtils.formatBytes(modelFile.length())}) • Cactus Engine native library active."
+            ModelLifecycleState.INSTALLED -> when {
+                !nativeBundled ->
+                    "Model artifact present (${DateTimeUtils.formatBytes(modelFile.length())}), awaiting Cactus Engine native library integration."
+                !CactusNativeBridge.isInferenceAdapterIntegrated ->
+                    "Cactus Engine native library detected, but the model-loading and inference adapter is not integrated. Neural inference remains disabled."
+                else ->
+                    "Model artifact present (${DateTimeUtils.formatBytes(modelFile.length())}). Runtime integration is available."
+            }
             ModelLifecycleState.DOWNLOAD_PAUSED ->
                 "Download paused at ${DateTimeUtils.formatBytes(partFile.length())}. Tap Resume to continue."
             else ->
-                "Qwen3-0.6B artifact is not installed. FTS4 retrieval, forensic scanners, and SA drafting remain active offline."
+                "Qwen3-0.6B is not installed. Download is deliberately disabled until a Cactus-compatible ARM64 artifact, exact revision, licence, size and SHA-256 digest are validated. FTS4 retrieval and deterministic legal workflows remain available offline."
         }
 
         return InferenceStatusSnapshot(
@@ -159,9 +229,21 @@ class LocalInferenceManager(
         )
     }
 
-    suspend fun downloadModel(sourceUrl: String = descriptor.defaultSourceUrl, expectedSha256: String? = null): Result<Unit> =
-        withContext(Dispatchers.IO) {
+    suspend fun downloadModel(
+        sourceUrl: String = descriptor.defaultSourceUrl,
+        expectedSha256: String? = descriptor.expectedSha256
+    ): Result<Unit> = withContext(Dispatchers.IO) {
             runCatching {
+                requireNetworkAccess()
+                require(descriptor.artifactValidated) {
+                    "Model download is disabled until the exact Cactus-compatible Qwen3 artifact, revision, licence and ARM64 runtime compatibility have been verified."
+                }
+                require(sourceUrl.isNotBlank() && sourceUrl == descriptor.defaultSourceUrl) {
+                    "Only the pinned model artifact source may be downloaded."
+                }
+                require(!expectedSha256.isNullOrBlank() && expectedSha256.matches(Regex("(?i)^[a-f0-9]{64}$"))) {
+                    "A pinned 64-character SHA-256 digest is mandatory before model download."
+                }
                 val telemetry = DeviceTelemetry.inspect(context)
                 require(telemetry.isArm64Supported) {
                     "ARM64 CPU required for Cactus Qwen3-0.6B inference."
@@ -184,6 +266,7 @@ class LocalInferenceManager(
                     lastUpdatedAt = DateTimeUtils.nowMillis()
                 )
 
+                requireNetworkAccess()
                 val conn = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 10000
@@ -193,47 +276,74 @@ class LocalInferenceManager(
                     }
                 }
                 val code = conn.responseCode
-                if (code !in setOf(200, 206)) {
+                val plan = try {
+                    validateModelDownloadResponse(
+                        statusCode = code,
+                        existingBytes = existingBytes,
+                        contentRange = conn.getHeaderField("Content-Range"),
+                        contentLength = conn.contentLengthLong,
+                        expectedTotalBytes = descriptor.approxSizeBytes
+                    )
+                } catch (failure: Throwable) {
                     conn.disconnect()
-                    error("Download server returned HTTP $code.")
+                    throw failure
                 }
 
-                val append = (code == 206 && existingBytes > 0L)
-                val total = (conn.contentLengthLong.takeIf { it > 0 }?.plus(if (append) existingBytes else 0L))
-                    ?: descriptor.approxSizeBytes
-
-                var downloaded = if (append) existingBytes else 0L
-                conn.inputStream.use { input ->
-                    FileOutputStream(partFile, append).use { output ->
-                        val buf = ByteArray(32 * 1024)
-                        var read: Int
-                        while (input.read(buf).also { read = it } != -1) {
-                            if (downloadPausedFlag) {
-                                conn.disconnect()
+                // A server that ignores Range responds with 200; restart from byte zero.
+                var downloaded = plan.startingBytes
+                var transferred = 0L
+                var lastPolicyCheckBytes = downloaded
+                try {
+                    conn.inputStream.use { input ->
+                        FileOutputStream(partFile, plan.appendToPartialFile).use { output ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read < 0) break
+                                if (downloadPausedFlag) {
+                                    output.fd.sync()
+                                    _status.value = _status.value.copy(
+                                        lifecycleState = ModelLifecycleState.DOWNLOAD_PAUSED,
+                                        downloadedBytes = downloaded,
+                                        totalDownloadBytes = plan.totalBytes,
+                                        downloadProgress = downloaded.toFloat() / plan.totalBytes,
+                                        statusDetail = "Paused at ${DateTimeUtils.formatBytes(downloaded)}.",
+                                        lastUpdatedAt = DateTimeUtils.nowMillis()
+                                    )
+                                    return@runCatching
+                                }
+                                require(downloaded + read <= plan.totalBytes) {
+                                    "Model server sent more bytes than the pinned artifact size."
+                                }
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                transferred += read
+                                if (shouldRecheckModelDownloadNetworkPolicy(downloaded, lastPolicyCheckBytes)) {
+                                    requireNetworkAccess()
+                                    lastPolicyCheckBytes = downloaded
+                                }
                                 _status.value = _status.value.copy(
-                                    lifecycleState = ModelLifecycleState.DOWNLOAD_PAUSED,
+                                    lifecycleState = ModelLifecycleState.DOWNLOADING,
                                     downloadedBytes = downloaded,
-                                    totalDownloadBytes = total,
-                                    downloadProgress = if (total > 0) downloaded.toFloat() / total else 0f,
-                                    statusDetail = "Paused at ${DateTimeUtils.formatBytes(downloaded)}.",
+                                    totalDownloadBytes = plan.totalBytes,
+                                    downloadProgress = (downloaded.toFloat() / plan.totalBytes).coerceIn(0f, 1f),
+                                    statusDetail = "Downloading ${DateTimeUtils.formatBytes(downloaded)} / ${DateTimeUtils.formatBytes(plan.totalBytes)}",
                                     lastUpdatedAt = DateTimeUtils.nowMillis()
                                 )
-                                return@runCatching
                             }
-                            output.write(buf, 0, read)
-                            downloaded += read
-                            _status.value = _status.value.copy(
-                                lifecycleState = ModelLifecycleState.DOWNLOADING,
-                                downloadedBytes = downloaded,
-                                totalDownloadBytes = total,
-                                downloadProgress = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f,
-                                statusDetail = "Downloading ${DateTimeUtils.formatBytes(downloaded)} / ${DateTimeUtils.formatBytes(total)}",
-                                lastUpdatedAt = DateTimeUtils.nowMillis()
-                            )
+                            output.fd.sync()
                         }
                     }
+                    require(transferred == plan.responseBytes) {
+                        "Model download ended before the exact response range was received."
+                    }
+                    require(downloaded == plan.totalBytes) {
+                        "Downloaded model size does not match the pinned artifact size."
+                    }
+                    requireNetworkAccess()
+                } finally {
+                    conn.disconnect()
                 }
-                conn.disconnect()
 
                 _status.value = _status.value.copy(
                     lifecycleState = ModelLifecycleState.VERIFYING,
@@ -245,7 +355,9 @@ class LocalInferenceManager(
                     partFile.delete()
                     error("Model checksum verification failed!")
                 }
-                partFile.renameTo(finalFile)
+                check(partFile.renameTo(finalFile)) {
+                    "Verified model could not be installed; the existing model was left untouched."
+                }
                 refreshStatus()
             }.onFailure { err ->
                 _status.value = _status.value.copy(
@@ -277,6 +389,9 @@ class LocalInferenceManager(
             }
             if (!CactusNativeBridge.isNativeLibraryBundled()) {
                 error("Cactus Compute native ARM64 library (`libcactus.so`) is not bundled in this APK.")
+            }
+            check(CactusNativeBridge.isInferenceAdapterIntegrated) {
+                "The Cactus model-loading and inference adapter is not integrated in this build; neural inference cannot be enabled."
             }
             modelInitialisedInMemory = true
             refreshStatus()
@@ -337,7 +452,7 @@ class LocalInferenceManager(
             chunks = chunks,
             citations = citations,
             injectionWarnings = injectionCheck.injectionSignalsDetected,
-            modelReady = currentStatus.lifecycleState == ModelLifecycleState.READY,
+            modelReady = currentStatus.lifecycleState == ModelLifecycleState.READY && CactusNativeBridge.isInferenceAdapterIntegrated,
             onlineResearchEnabled = onlineResearchEnabled,
             networkAvailable = networkAvailable
         )
@@ -389,7 +504,8 @@ class LocalInferenceManager(
             chunks.forEachIndexed { idx, chunk ->
                 val excerpt = chunk.content.replace("\n", " ").take(260)
                 val ocrTag = if (chunk.ocrDerived) " [OCR-Derived — Verify]" else ""
-                sb.appendLine("${idx + 1}. **${chunk.documentTitle}** (Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd})$ocrTag: \"$excerpt\"")
+                val pageLabel = chunk.pageNumber.takeIf { it > 0 }?.let { "Page $it" } ?: "Page locator unavailable"
+                sb.appendLine("${idx + 1}. **${chunk.documentTitle}** ($pageLabel; extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd})$ocrTag: \"$excerpt\"")
             }
         } else {
             sb.appendLine("- Source gap: zero indexed passages returned for this query inside $matterLabel.")
@@ -422,7 +538,7 @@ class LocalInferenceManager(
         sb.appendLine("### 6. Application to the Facts")
         sb.appendLine(
             if (chunks.isNotEmpty()) {
-                "Matched ${citations.count { it.verifiedInLocalStore }} SHA-256 verified local citation(s). Tap citation chips below to inspect original page locators."
+                "Matched ${citations.count { it.verifiedInLocalStore }} locally stored chunk(s). This validates the stored quote and chunk hash reference only; it does not independently verify original-file integrity, page pinpoints or legal propositions."
             } else {
                 "Cannot apply legal rules to unverified facts without source documents in **$matterLabel**."
             }
@@ -462,7 +578,8 @@ class LocalInferenceManager(
             sb.appendLine("- None retrieved from local matter storage.")
         } else {
             citations.forEach { cit ->
-                sb.appendLine("- ${cit.documentTitle} | Page ${cit.pageNumber}, ${cit.paragraphRange} | SHA-256 ${cit.sha256Prefix} | Verified=${cit.verifiedInLocalStore}")
+                val pageLabel = cit.pageNumber.takeIf { it > 0 }?.let { "Page $it" } ?: "Page locator unavailable"
+                sb.appendLine("- ${cit.documentTitle} | $pageLabel; ${cit.paragraphRange} | Stored chunk match=${cit.verifiedInLocalStore}; SHA-256 prefix=${cit.sha256Prefix}")
             }
         }
         sb.appendLine()

@@ -2,9 +2,11 @@ package com.askdube
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkManager
 import com.askdube.core.ai.InferenceStatusSnapshot
 import com.askdube.core.ai.InferenceStreamEvent
 import com.askdube.core.common.DateTimeUtils
@@ -43,7 +45,10 @@ import com.askdube.core.database.SyncJobEntity
 import com.askdube.core.database.SyncJobStatus
 import com.askdube.core.database.WorkflowRunEntity
 import com.askdube.core.database.WorkflowStepEntity
+import com.askdube.core.documents.EncryptedDocumentStorage
+import com.askdube.core.documents.MatterDeletionService
 import com.askdube.core.datastore.ThemeMode
+import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.datastore.UserPreferences
 import com.askdube.core.drafting.DraftQaAnalyzer
 import com.askdube.core.drafting.ExportFormat
@@ -60,7 +65,12 @@ import com.askdube.core.security.KeystoreStatus
 import com.askdube.core.security.PasskeyCredentialManager
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
+import com.askdube.core.update.AppUpdateInstallOutcome
+import com.askdube.core.update.AppUpdateManager
+import com.askdube.core.update.AppUpdateManifest
 import com.askdube.core.work.CloudSyncWorker
+import com.askdube.core.work.DocumentIngestionWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -72,6 +82,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -89,6 +100,15 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     private val db = app.database
     private val prefsRepo = app.preferencesRepository
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val networkAccessPolicy = NetworkAccessPolicy(prefsRepo)
+    private val appUpdateManager = AppUpdateManager(app, BuildConfig.UPDATE_MANIFEST_URL, networkAccessPolicy)
+    private val updatePreferences = app.getSharedPreferences(AppUpdateManager.UPDATE_PREFERENCES_NAME, Application.MODE_PRIVATE)
+    private var updateCheckJob: Job? = null
+    private val _availableUpdate = MutableStateFlow<AppUpdateManifest?>(null)
+    val availableUpdate: StateFlow<AppUpdateManifest?> = _availableUpdate.asStateFlow()
+    private val _isUpdateInstalling = MutableStateFlow(false)
+    val isUpdateInstalling: StateFlow<Boolean> = _isUpdateInstalling.asStateFlow()
 
     val preferences: StateFlow<UserPreferences> = prefsRepo.preferences.stateIn(
         viewModelScope,
@@ -281,6 +301,69 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                 _isLocked.value = true
             }
         }
+        if (prefs.onboardingCompleted) checkForAppUpdate()
+    }
+
+    fun checkForAppUpdate() {
+        if (BuildConfig.UPDATE_MANIFEST_URL.isBlank() || updateCheckJob?.isActive == true) return
+        updateCheckJob = viewModelScope.launch {
+            runCatching { appUpdateManager.checkForUpdate() }
+                .onSuccess { update ->
+                    if (update != null) {
+                        val dismissedVersion = updatePreferences.getInt(AppUpdateManager.DISMISSED_VERSION_CODE_KEY, 0)
+                        if (update.versionCode > dismissedVersion) {
+                            _availableUpdate.value = update
+                        }
+                    }
+                }
+        }
+    }
+
+    fun dismissAppUpdate() {
+        _availableUpdate.value?.let { update ->
+            updatePreferences.edit().putInt(AppUpdateManager.DISMISSED_VERSION_CODE_KEY, update.versionCode).apply()
+        }
+        _availableUpdate.value = null
+    }
+
+    fun installAppUpdate() {
+        _availableUpdate.value?.let(::performUpdateInstall)
+    }
+
+    fun installLatestUpdate(expectedVersionCode: Int? = null) {
+        if (_isUpdateInstalling.value) return
+        viewModelScope.launch {
+            val update = runCatching { appUpdateManager.checkForUpdate() }.getOrNull()
+            if (update == null || (expectedVersionCode != null && update.versionCode < expectedVersionCode)) {
+                _snackbarMessages.emit("That AskDube update is no longer available. Check for the latest version again.")
+                return@launch
+            }
+            _availableUpdate.value = update
+            performUpdateInstall(update)
+        }
+    }
+
+    private fun performUpdateInstall(update: AppUpdateManifest) {
+        if (_isUpdateInstalling.value) return
+        viewModelScope.launch {
+            _isUpdateInstalling.value = true
+            try {
+                appUpdateManager.downloadAndLaunchInstaller(update)
+                    .onSuccess { outcome ->
+                        when (outcome) {
+                            AppUpdateInstallOutcome.INSTALLER_LAUNCHED ->
+                                _snackbarMessages.emit("APK downloaded and verified. Complete the update in Android's installer.")
+                            AppUpdateInstallOutcome.INSTALL_PERMISSION_REQUIRED ->
+                                _snackbarMessages.emit("Allow AskDube to install updates in Android settings, then tap Update now again.")
+                        }
+                    }
+                    .onFailure { error ->
+                        _snackbarMessages.emit("Update blocked: ${error.message ?: "download or verification failed"}.")
+                    }
+            } finally {
+                _isUpdateInstalling.value = false
+            }
+        }
     }
 
     fun refreshSystemDiagnostics() {
@@ -378,7 +461,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         val gateway = preferences.value.researchGatewayUrl
         val displayName = preferences.value.practitionerName
         viewModelScope.launch {
-            val outcome = PasskeyCredentialManager.registerPasskey(activity, gateway, displayName)
+            val outcome = PasskeyCredentialManager.registerPasskey(activity, gateway, displayName, networkAccessPolicy)
             outcome.onSuccess { res ->
                 db.draftingAndResearchDao().upsertPasskeyRef(
                     PasskeyCredentialRefEntity(
@@ -399,7 +482,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     fun authenticatePasskey(activity: Activity) {
         val gateway = preferences.value.researchGatewayUrl
         viewModelScope.launch {
-            val res = PasskeyCredentialManager.authenticateWithPasskey(activity, gateway)
+            val res = PasskeyCredentialManager.authenticateWithPasskey(activity, gateway, networkAccessPolicy)
             res.onSuccess { credId ->
                 logAudit(null, "PASSKEY_VERIFIED", "Verified passkey assertion ($credId)")
                 emitMessage("Passkey verified ($credId).")
@@ -509,33 +592,36 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteMatterCompletely(matterId: String) {
         viewModelScope.launch {
-            val matter = db.matterDao().getMatterById(matterId)
-            val docs = db.documentDao().getChunksForMatter(matterId, 1000).map { it.documentId }.distinct()
-            docs.forEach { docId ->
-                db.documentDao().getDocumentById(docId)?.let { doc ->
-                    if (doc.localFilePath.isNotBlank()) File(doc.localFilePath).delete()
-                    db.documentDao().deleteChunksForDocument(docId)
+            try {
+                val outcome = MatterDeletionService(db, EncryptedDocumentStorage(app))
+                    .deleteMatter(matterId, preferences.value.practitionerName)
+
+                if (preferences.value.activeMatterId == matterId) {
+                    prefsRepo.setActiveMatterId(null)
                 }
+                if (_selectedMatterIdForDetail.value == matterId) {
+                    _selectedMatterIdForDetail.value = null
+                }
+
+                if (outcome.encryptedFileCleanupComplete) {
+                    emitMessage(
+                        "Matter records and ${outcome.documentsRemoved} local document record(s) were deleted. " +
+                            "App-managed encrypted originals were removed. SAF exports and remote copies are not covered."
+                    )
+                } else {
+                    emitMessage(
+                        "Matter records were removed, but encrypted-file cleanup could not be verified. " +
+                            "Deletion is not complete; AskDube will retry orphan cleanup during the next startup."
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                emitMessage(
+                    "Matter deletion failed before completion. No successful deletion is being reported. " +
+                        "Resolve the storage or database issue and retry."
+                )
             }
-            db.documentDao().deleteDocumentsForMatter(matterId)
-            db.matterDao().deletePartiesForMatter(matterId)
-            db.forensicDao().deleteChronologyForMatter(matterId)
-            db.forensicDao().deleteEvidenceForMatter(matterId)
-            db.forensicDao().deleteObligationsForMatter(matterId)
-            db.forensicDao().deleteFinancialsForMatter(matterId)
-            db.forensicDao().deleteContradictionsForMatter(matterId)
-            db.forensicDao().deleteAuthoritiesForMatter(matterId)
-            db.forensicDao().deleteIssuesForMatter(matterId)
-            db.forensicDao().deleteAdmissionsForMatter(matterId)
-            db.matterDao().deleteMatterById(matterId)
-            if (preferences.value.activeMatterId == matterId) {
-                prefsRepo.setActiveMatterId(null)
-            }
-            if (_selectedMatterIdForDetail.value == matterId) {
-                _selectedMatterIdForDetail.value = null
-            }
-            logAudit(null, "MATTER_DELETED", "Deleted local matter '${matter?.name ?: matterId}' and associated local indexes.")
-            emitMessage("Matter and local indexes deleted.")
         }
     }
 
@@ -616,20 +702,40 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
             _isImportInProgress.value = true
             var successCount = 0
             var failCount = 0
-            for (uri in uris) {
-                val res = app.documentIngestionService.importFromUri(
-                    uri = uri,
-                    matterId = matterId,
-                    confidentiality = confidentiality,
-                    pinOffline = pinOffline
-                )
-                if (res.isSuccess) successCount++ else failCount++
+            try {
+                val workIds = mutableListOf<java.util.UUID>()
+                for (uri in uris) {
+                    val permission = runCatching {
+                        app.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                    if (permission.isFailure) {
+                        failCount++
+                        continue
+                    }
+                    workIds += DocumentIngestionWorker.enqueue(
+                        context = app,
+                        uri = uri,
+                        matterId = matterId,
+                        confidentiality = confidentiality,
+                        pinOffline = pinOffline
+                    )
+                }
+
+                val workManager = WorkManager.getInstance(app)
+                for (workId in workIds) {
+                    val info = workManager.getWorkInfoByIdFlow(workId).first { it?.state?.isFinished == true }
+                    if (info?.state == androidx.work.WorkInfo.State.SUCCEEDED) successCount++ else failCount++
+                }
+            } finally {
+                _isImportInProgress.value = false
             }
-            _isImportInProgress.value = false
             emitMessage(
                 when {
-                    failCount == 0 -> "Imported $successCount document(s) into local vault."
-                    successCount == 0 -> "Import failed for $failCount file(s)."
+                    failCount == 0 && successCount > 0 -> "Imported $successCount document(s) into the encrypted local vault."
+                    successCount == 0 -> "Import failed for $failCount file(s). Re-select files if the system document permission was unavailable."
                     else -> "Imported $successCount file(s); $failCount failed."
                 }
             )
@@ -706,31 +812,9 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun queueCloudUpload(doc: DocumentEntity, provider: CloudProviderEntity) {
         viewModelScope.launch {
-            if (provider.connectionStatus == "Not configured" || provider.encryptedConfigJson.isBlank()) {
-                emitMessage("Configure ${provider.displayName} under Cloud Connections first.")
-                return@launch
-            }
-            val jobId = CloudSyncWorker.enqueueUpload(
-                context = app,
-                documentId = doc.id,
-                providerId = provider.providerId,
-                wifiOnly = provider.wifiOnlySync
+            emitMessage(
+                "Cloud backup for '${doc.fileName}' to ${provider.displayName} is disabled until local vault encryption and portable recovery are complete and verified."
             )
-            val now = DateTimeUtils.nowMillis()
-            db.draftingAndResearchDao().upsertSyncJob(
-                SyncJobEntity(
-                    id = jobId,
-                    documentId = doc.id,
-                    matterId = doc.matterId,
-                    providerId = provider.providerId,
-                    operationType = "ENCRYPTED_UPLOAD",
-                    status = SyncJobStatus.PENDING.name,
-                    totalBytes = doc.sizeBytes,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            )
-            emitMessage("Queued encrypted backup of '${doc.fileName}' to ${provider.displayName}.")
         }
     }
 
@@ -885,6 +969,12 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emitMessage(
+                    "Local analysis was not produced because required verified prompt assets or a local inference component are unavailable. No answer was generated."
+                )
             } finally {
                 _isGenerating.value = false
             }
@@ -1245,6 +1335,10 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun verifyS3Connection(provider: CloudProviderEntity) {
         viewModelScope.launch {
+            if (!networkAccessPolicy.isNetworkAllowed()) {
+                emitMessage("Cloud provider verification is blocked while Offline-only mode is enabled.")
+                return@launch
+            }
             if (provider.encryptedConfigJson.isBlank()) {
                 emitMessage("Configure endpoint, bucket, and credentials first.")
                 return@launch
@@ -1263,7 +1357,8 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                     bucket = obj["bucket"]?.jsonPrimitive?.content.orEmpty(),
                     accessKeyId = obj["accessKey"]?.jsonPrimitive?.content.orEmpty(),
                     secretAccessKey = obj["secretKey"]?.jsonPrimitive?.content.orEmpty()
-                )
+                ),
+                networkAccessPolicy = networkAccessPolicy
             )
             val res = s3.verifyConnection()
             res.onSuccess { msg ->
@@ -1320,6 +1415,10 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun startModelDownload() {
         viewModelScope.launch {
+            if (!networkAccessPolicy.isNetworkAllowed()) {
+                emitMessage("Model download is blocked while Offline-only mode is enabled.")
+                return@launch
+            }
             val res = app.inferenceManager.downloadModel()
             res.onFailure { emitMessage(it.message ?: "Model download stopped.") }
         }

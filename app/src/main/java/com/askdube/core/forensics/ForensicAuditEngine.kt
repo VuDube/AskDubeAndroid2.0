@@ -1,7 +1,6 @@
 package com.askdube.core.forensics
 
 import com.askdube.core.common.DateTimeUtils
-import com.askdube.core.common.IdGenerator
 import com.askdube.core.database.AdmissionsDenialsEntity
 import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.ChronologyEventEntity
@@ -23,9 +22,9 @@ import com.askdube.core.database.WorkflowStepEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
+import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 data class ForensicAuditSummary(
@@ -57,7 +56,50 @@ class ForensicAuditEngine(
         includeObligations: Boolean,
         includeContradictions: Boolean
     ): ForensicAuditSummary = withContext(Dispatchers.IO) {
-        val runId = IdGenerator.newId()
+        require(matterId.isNotBlank()) { "A matter ID is required for forensic analysis." }
+        require(selectedDocumentIds.isNotEmpty()) { "Select at least one source document before starting a forensic audit." }
+        require(matterDao.getMatterById(matterId) != null) { "The requested matter does not exist." }
+
+        // Preflight every selected source before creating workflow state or reading chunks.
+        // Missing documents and cross-matter selections are rejected, never silently skipped.
+        val allMatterDocs = selectedDocumentIds.sorted().map { docId ->
+            val document = documentDao.getDocumentById(docId)
+                ?: throw IllegalArgumentException("Selected source document '$docId' does not exist.")
+            require(document.matterId == matterId) {
+                "Selected source document '${document.fileName}' does not belong to the requested matter."
+            }
+            document
+        }
+        val allChunks = mutableListOf<DocumentChunkEntity>()
+        for (document in allMatterDocs) {
+            val documentChunks = documentDao.getChunksForDocument(document.id)
+            require(documentChunks.all { it.documentId == document.id && it.matterId == matterId }) {
+                "A source document contains chunks linked to a different matter or document. Audit was stopped."
+            }
+            allChunks.addAll(documentChunks)
+        }
+
+        val fingerprintParts = mutableListOf(
+            "forensic-audit-v1", matterId, auditName.trim(),
+            includeChronology.toString(), includeFinancials.toString(),
+            includeObligations.toString(), includeContradictions.toString()
+        )
+        allMatterDocs.sortedBy { it.id }.forEach { document ->
+            fingerprintParts += document.id
+            fingerprintParts += document.sha256Hash
+            fingerprintParts += document.updatedAt.toString()
+        }
+        allChunks.sortedBy { it.chunkId }.forEach { chunk ->
+            fingerprintParts += chunk.chunkId
+            fingerprintParts += chunk.sha256Hash
+            fingerprintParts += chunk.documentTitle
+            fingerprintParts += chunk.content
+            fingerprintParts += chunk.pageNumber.toString()
+            fingerprintParts += chunk.paragraphStart.toString()
+            fingerprintParts += chunk.paragraphEnd.toString()
+            fingerprintParts += chunk.ocrDerived.toString()
+        }
+        val runId = stableId(*fingerprintParts.toTypedArray())
         val now = DateTimeUtils.nowMillis()
         val warnings = mutableListOf<String>()
         val totalStages = 9
@@ -67,7 +109,7 @@ class ForensicAuditEngine(
             stepCount++
             auditDao.upsertWorkflowStep(
                 WorkflowStepEntity(
-                    id = IdGenerator.newId(),
+                    id = stableId(runId, "step", index.toString()),
                     workflowRunId = runId,
                     stepIndex = index,
                     stepName = name,
@@ -108,16 +150,10 @@ class ForensicAuditEngine(
         )
 
         // Stage 1: Source Inventory
-        val allMatterDocs = mutableListOf<DocumentEntity>()
-        for (docId in selectedDocumentIds.toList()) {
-            documentDao.getDocumentById(docId)?.let { allMatterDocs.add(it) }
-        }
-        val allChunks = mutableListOf<DocumentChunkEntity>()
         for (doc in allMatterDocs) {
             if (!doc.extractionWarning.isNullOrBlank()) {
                 warnings.add("${doc.fileName}: ${doc.extractionWarning}")
             }
-            allChunks.addAll(documentDao.getChunksForDocument(doc.id))
         }
         recordStep(
             1,
@@ -148,7 +184,7 @@ class ForensicAuditEngine(
                     if (parsedDate != null) {
                         forensicDao.upsertChronologyEvent(
                             ChronologyEventEntity(
-                                id = IdGenerator.newId(),
+                                id = stableId(runId, "chronology", chunk.chunkId, sentence),
                                 matterId = matterId,
                                 dateLabel = parsedDate.first,
                                 isApproximateDate = false,
@@ -157,7 +193,11 @@ class ForensicAuditEngine(
                                 partyInvolved = detectPartyHint(sentence),
                                 sourceDocumentId = chunk.documentId,
                                 sourceDocumentTitle = chunk.documentTitle,
-                                sourceLocator = "Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd}",
+                                sourceLocator = buildString {
+                                    if (chunk.pageNumber > 0) append("Page ${chunk.pageNumber}; ")
+                                    else append("Page locator unavailable; ")
+                                    append("extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd}")
+                                },
                                 supportingPassage = sentence.take(300),
                                 reviewStatus = ReviewDecisionStatus.UNREVIEWED.name,
                                 createdAt = now
@@ -193,7 +233,7 @@ class ForensicAuditEngine(
                                 sentence.contains("refund", true)
                             forensicDao.upsertFinancial(
                                 FinancialEntryEntity(
-                                    id = IdGenerator.newId(),
+                                    id = stableId(runId, "financial", chunk.chunkId, sentence, numericStr),
                                     matterId = matterId,
                                     dateLabel = extractDateSignal(sentence)?.first ?: "Date not specified",
                                     description = sentence.take(180),
@@ -227,14 +267,14 @@ class ForensicAuditEngine(
                 for (s in obligationSentences) {
                     forensicDao.upsertObligation(
                         ObligationEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "obligation", chunk.chunkId, s),
                             matterId = matterId,
                             title = s.take(180),
                             obligor = detectPartyHint(s).ifBlank { "Party to be verified" },
                             beneficiary = "Counterparty / Court",
                             dueDateLabel = extractDateSignal(s)?.first ?: "Check contract/order",
                             status = "Unverified",
-                            sourceRef = "${chunk.documentTitle} (p.${chunk.pageNumber})",
+                            sourceRef = "${chunk.documentTitle} (${chunk.pageNumber.takeIf { it > 0 }?.let { "p.$it" } ?: "page locator unavailable"}; extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd})",
                             createdAt = now
                         )
                     )
@@ -251,17 +291,21 @@ class ForensicAuditEngine(
             if (evidenceCount < 20 && sentences.isNotEmpty()) {
                 forensicDao.upsertEvidence(
                     EvidenceItemEntity(
-                        id = IdGenerator.newId(),
+                        id = stableId(runId, "evidence", chunk.chunkId),
                         matterId = matterId,
                         evidenceCode = "EV-${(evidenceCount + 1).toString().padStart(3, '0')}",
                         description = sentences.first().take(180),
                         issueOrElement = "Extracted matter record",
                         sourceDocumentId = chunk.documentId,
                         sourceDocumentTitle = chunk.documentTitle,
-                        sourceLocator = "Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd}",
+                        sourceLocator = buildString {
+                            if (chunk.pageNumber > 0) append("Page ${chunk.pageNumber}; ")
+                            else append("Page locator unavailable; ")
+                            append("extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd}")
+                        },
                         extractedPassage = chunk.content.take(300),
                         sha256Hash = chunk.sha256Hash,
-                        verificationStatus = if (chunk.ocrDerived) "OCR-Derived (Verify)" else "Hash Verified",
+                        verificationStatus = if (chunk.ocrDerived) "OCR-derived; original source hash not independently verified" else "Original source hash not independently verified",
                         reviewStatus = ReviewDecisionStatus.UNREVIEWED.name,
                         createdAt = now
                     )
@@ -269,7 +313,7 @@ class ForensicAuditEngine(
                 evidenceCount++
             }
         }
-        recordStep(5, "Evidence Register", "Completed", "Indexed $evidenceCount evidence item(s) with SHA-256 provenance.")
+        recordStep(5, "Evidence Register", "Completed", "Indexed $evidenceCount evidence candidate(s); original source hashes were not independently revalidated by this audit.")
 
         // Stage 6: Admissions, Denials & Settlement Privilege
         val admissionPattern = Regex("\\b(admit(?:s|ted)?|acknowledg(?:e|es|ed)|confirm(?:s|ed)|conced(?:e|es|ed)|accept(?:s|ed) liability)\\b", RegexOption.IGNORE_CASE)
@@ -289,13 +333,17 @@ class ForensicAuditEngine(
                 if (classification != null && admissionsCount < 25) {
                     forensicDao.upsertAdmissionDenial(
                         AdmissionsDenialsEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "admission", chunk.chunkId, sentence, classification),
                             matterId = matterId,
                             classification = classification,
                             partyName = detectPartyHint(sentence).ifBlank { "Verify declarant" },
                             statementText = sentence.take(300),
                             sourceDocumentTitle = chunk.documentTitle,
-                            sourceLocator = "Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd}",
+                            sourceLocator = buildString {
+                            if (chunk.pageNumber > 0) append("Page ${chunk.pageNumber}; ")
+                            else append("Page locator unavailable; ")
+                            append("extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd}")
+                        },
                             withoutPrejudiceFlag = isWithoutPrejudice,
                             reviewStatus = ReviewDecisionStatus.UNREVIEWED.name,
                             createdAt = now
@@ -328,7 +376,7 @@ class ForensicAuditEngine(
                     contradictionCount++
                     forensicDao.upsertContradiction(
                         ContradictionEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "contradiction-money", first.key, second.key, first.value.joinToString("|"), second.value.joinToString("|")),
                             matterId = matterId,
                             issueCode = "CON-${contradictionCount.toString().padStart(3, '0')}",
                             propositionA = "References amount(s): ${first.value.take(3).joinToString(", ")}",
@@ -359,7 +407,7 @@ class ForensicAuditEngine(
                     contradictionCount++
                     forensicDao.upsertContradiction(
                         ContradictionEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "contradiction-date", firstD.key, secondD.key, firstD.value.joinToString("|"), secondD.value.joinToString("|")),
                             matterId = matterId,
                             issueCode = "CON-${contradictionCount.toString().padStart(3, '0')}",
                             propositionA = "Cites date(s): ${firstD.value.take(3).joinToString(", ")}",
@@ -390,7 +438,7 @@ class ForensicAuditEngine(
         detectedParties.forEach { (role, docTitle) ->
             matterDao.upsertParty(
                 MatterPartyEntity(
-                    id = IdGenerator.newId(),
+                    id = stableId(runId, "party", role, docTitle),
                     matterId = matterId,
                     name = "$role (Identify party name)",
                     partyType = "Identified Legal Role",
@@ -410,7 +458,7 @@ class ForensicAuditEngine(
                 if (seenAuthorities.add(raw.lowercase()) && authoritiesCount < 20) {
                     forensicDao.upsertLegalAuthority(
                         LegalAuthorityEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "authority-act", chunk.chunkId, raw),
                             matterId = matterId,
                             citationTitle = raw,
                             authorityType = "Legislation",
@@ -431,7 +479,7 @@ class ForensicAuditEngine(
                 if (seenAuthorities.add(raw.lowercase()) && authoritiesCount < 20) {
                     forensicDao.upsertLegalAuthority(
                         LegalAuthorityEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "authority-case", chunk.chunkId, raw),
                             matterId = matterId,
                             citationTitle = raw,
                             authorityType = "Judgment",
@@ -475,7 +523,7 @@ class ForensicAuditEngine(
         )
         auditDao.insertAuditEvent(
             AuditEventEntity(
-                id = IdGenerator.newId(),
+                id = stableId(runId, "completion-event"),
                 matterId = matterId,
                 eventType = "FORENSIC_AUDIT_COMPLETED",
                 description = summaryText,
@@ -498,13 +546,19 @@ class ForensicAuditEngine(
         )
     }
 
-    private fun extractDateSignal(text: String): Pair<String, Long>? {
+    private fun stableId(vararg parts: String): String {
+        val input = parts.joinToString(separator = "\u0000").toByteArray(Charsets.UTF_8)
+        val digest = MessageDigest.getInstance("SHA-256").digest(input)
+        val hex = digest.take(16).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+        return "fa_$hex"
+    }
+    internal fun extractDateSignal(text: String): Pair<String, Long>? {
         val isoRegex = Regex("\\b(20\\d{2}|19\\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])\\b")
         isoRegex.find(text)?.let { match ->
             val raw = match.value
             val epoch = runCatching {
                 LocalDate.parse(raw).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
-            }.getOrDefault(DateTimeUtils.nowMillis())
+            }.getOrNull() ?: return null
             return raw to epoch
         }
 
@@ -514,11 +568,26 @@ class ForensicAuditEngine(
         )
         textDateRegex.find(text)?.let { match ->
             val raw = match.value
-            val fmt = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH)
+            val day = match.groupValues[1].toIntOrNull() ?: return null
+            val month = when (match.groupValues[2].lowercase(Locale.ENGLISH)) {
+                "january" -> 1
+                "february" -> 2
+                "march" -> 3
+                "april" -> 4
+                "may" -> 5
+                "june" -> 6
+                "july" -> 7
+                "august" -> 8
+                "september" -> 9
+                "october" -> 10
+                "november" -> 11
+                "december" -> 12
+                else -> return null
+            }
+            val year = match.groupValues[3].toIntOrNull() ?: return null
             val epoch = runCatching {
-                LocalDate.parse(raw.lowercase().replaceFirstChar { it.uppercase() }, fmt)
-                    .atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
-            }.getOrDefault(DateTimeUtils.nowMillis())
+                LocalDate.of(year, month, day).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
+            }.getOrNull() ?: return null
             return raw to epoch
         }
         return null
