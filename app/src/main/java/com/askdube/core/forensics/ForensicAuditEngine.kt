@@ -25,8 +25,6 @@ import java.math.BigDecimal
 import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import java.time.format.ResolverStyle
 import java.util.Locale
 
 data class ForensicAuditSummary(
@@ -558,10 +556,25 @@ class ForensicAuditEngine(
         )
         textDateRegex.find(text)?.let { match ->
             val raw = match.value
-            val fmt = DateTimeFormatter.ofPattern("d MMMM uuuu", Locale.ENGLISH).withResolverStyle(ResolverStyle.STRICT)
+            val day = match.groupValues[1].toIntOrNull() ?: return null
+            val month = when (match.groupValues[2].lowercase(Locale.ENGLISH)) {
+                "january" -> 1
+                "february" -> 2
+                "march" -> 3
+                "april" -> 4
+                "may" -> 5
+                "june" -> 6
+                "july" -> 7
+                "august" -> 8
+                "september" -> 9
+                "october" -> 10
+                "november" -> 11
+                "december" -> 12
+                else -> return null
+            }
+            val year = match.groupValues[3].toIntOrNull() ?: return null
             val epoch = runCatching {
-                LocalDate.parse(raw.lowercase().replaceFirstChar { it.uppercase() }, fmt)
-                    .atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
+                LocalDate.of(year, month, day).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
             }.getOrNull() ?: return null
             return raw to epoch
         }
