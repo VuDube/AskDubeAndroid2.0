@@ -47,6 +47,118 @@ data class OcrPageResult(
     val engineName: String
 )
 
+internal const val MAX_OFFICE_ARCHIVE_ENTRIES = 4_096
+internal const val MAX_OFFICE_ARCHIVE_ENTRY_BYTES = 16L * 1024L * 1024L
+internal const val MAX_OFFICE_ARCHIVE_TOTAL_BYTES = 64L * 1024L * 1024L
+internal const val MAX_OFFICE_EXTRACTED_TEXT_CHARS = 4_000_000
+
+private class BoundedZipEntryInputStream(
+    private val zip: ZipInputStream,
+    private val maxEntryBytes: Long,
+    private val maxTotalBytes: Long,
+    private val totalBytesRead: LongArray
+) : InputStream() {
+    private var entryBytesRead = 0L
+
+    private fun account(bytes: Int) {
+        if (bytes <= 0) return
+        check(bytes.toLong() <= maxEntryBytes - entryBytesRead) {
+            "Office archive entry exceeded the decompressed entry-size limit."
+        }
+        check(bytes.toLong() <= maxTotalBytes - totalBytesRead[0]) {
+            "Office archive exceeded the aggregate decompressed-size limit."
+        }
+        entryBytesRead += bytes
+        totalBytesRead[0] += bytes
+    }
+
+    override fun read(): Int {
+        val value = zip.read()
+        if (value >= 0) account(1)
+        return value
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val count = zip.read(buffer, offset, length)
+        if (count > 0) account(count)
+        return count
+    }
+
+    override fun skip(count: Long): Long {
+        if (count <= 0L) return 0L
+        val buffer = ByteArray(minOf(8_192L, count).toInt())
+        var skipped = 0L
+        while (skipped < count) {
+            val read = read(buffer, 0, minOf(buffer.size.toLong(), count - skipped).toInt())
+            if (read < 0) break
+            skipped += read
+        }
+        return skipped
+    }
+
+    fun drain() {
+        val buffer = ByteArray(8_192)
+        while (read(buffer) >= 0) Unit
+    }
+
+    override fun close() = Unit
+}
+
+private fun isSafeOfficeArchiveEntryName(name: String): Boolean {
+    if (
+        name.isBlank() ||
+        name.startsWith("/") ||
+        name.startsWith("\\") ||
+        name.contains("\\") ||
+        Regex("^[A-Za-z]:").containsMatchIn(name)
+    ) return false
+
+    val path = name.removeSuffix("/")
+    return path.isNotBlank() && path.split('/').all { segment ->
+        segment.isNotBlank() && segment != "." && segment != ".."
+    }
+}
+
+/** Processes every archive member through bounded input, including ignored entries. */
+internal fun forEachBoundedZipEntry(
+    file: File,
+    maxEntries: Int = MAX_OFFICE_ARCHIVE_ENTRIES,
+    maxEntryBytes: Long = MAX_OFFICE_ARCHIVE_ENTRY_BYTES,
+    maxTotalUncompressedBytes: Long = MAX_OFFICE_ARCHIVE_TOTAL_BYTES,
+    onEntry: (String, InputStream) -> Unit
+) {
+    require(maxEntries > 0 && maxEntryBytes > 0L && maxTotalUncompressedBytes > 0L) {
+        "Office archive limits must be positive."
+    }
+    val totalBytesRead = longArrayOf(0L)
+    ZipInputStream(file.inputStream().buffered()).use { zip ->
+        var entryCount = 0
+        while (true) {
+            val entry = zip.nextEntry ?: break
+            entryCount += 1
+            require(entryCount <= maxEntries) {
+                "Office archive contains more than the allowed number of entries."
+            }
+            require(isSafeOfficeArchiveEntryName(entry.name)) {
+                "Office archive contains an unsafe entry path."
+            }
+
+            val bounded = BoundedZipEntryInputStream(
+                zip,
+                maxEntryBytes,
+                maxTotalUncompressedBytes,
+                totalBytesRead
+            )
+            try {
+                onEntry(entry.name, bounded)
+            } finally {
+                bounded.drain()
+                zip.closeEntry()
+            }
+        }
+    }
+}
+
 interface OcrEngine {
     val isAvailableOffline: Boolean
     val engineName: String
@@ -694,63 +806,103 @@ class DocumentIngestionService(
             .trim()
     }
 
+    private fun createSafeXmlParser(stream: InputStream): XmlPullParser {
+        val parser = XmlPullParserFactory.newInstance().newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(stream, "UTF-8")
+        return parser
+    }
+
+    private fun xmlLocalName(name: String): String = name.substringAfterLast(':')
+
+    private fun appendOfficeText(target: StringBuilder, value: String) {
+        require(value.length <= MAX_OFFICE_EXTRACTED_TEXT_CHARS - target.length) {
+            "Office document extracted text exceeds the supported safety limit."
+        }
+        target.append(value)
+    }
+
     private fun extractXlsxXml(file: File): ExtractionOutcome {
+        val parserName = "XLSX OpenXML bounded cell extractor v2"
         return try {
             val sharedStrings = mutableListOf<String>()
-            val sheetEntries = mutableListOf<Pair<String, String>>()
-
-            ZipInputStream(file.inputStream()).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    val name = entry.name
-                    if (name == "xl/sharedStrings.xml") {
-                        sharedStrings.addAll(parseSharedStrings(zis))
-                    } else if (name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml")) {
-                        val xml = zis.bufferedReader(Charsets.UTF_8).readText()
-                        sheetEntries.add(name.substringAfterLast('/').removeSuffix(".xml") to xml)
-                    }
-                    entry = zis.nextEntry
+            var sharedStringsSeen = false
+            forEachBoundedZipEntry(file) { name, stream ->
+                if (name == "xl/sharedStrings.xml") {
+                    check(!sharedStringsSeen) { "XLSX contains duplicate shared-string tables." }
+                    sharedStringsSeen = true
+                    sharedStrings.addAll(parseSharedStrings(stream))
                 }
             }
 
-            val sb = StringBuilder()
-            sheetEntries.sortedBy { it.first }.forEach { (sheetName, xml) ->
-                sb.appendLine("[$sheetName]")
-                val parsedRows = parseXlsxSheetXml(xml, sharedStrings)
-                sb.appendLine(parsedRows)
-                sb.appendLine()
+            val sheets = mutableListOf<Pair<Int, String>>()
+            forEachBoundedZipEntry(file) { name, stream ->
+                val match = Regex("^xl/worksheets/sheet(\\d+)\\.xml$").matchEntire(name)
+                if (match != null) {
+                    val sheetNumber = match.groupValues[1].toIntOrNull()
+                        ?: error("XLSX worksheet filename has an invalid index.")
+                    check(sheets.none { it.first == sheetNumber }) {
+                        "XLSX contains duplicate worksheet entries."
+                    }
+                    sheets += sheetNumber to parseXlsxSheetXml(stream, sharedStrings)
+                }
             }
-            val text = sb.toString().trim()
+
+            val output = StringBuilder()
+            sheets.sortedBy { it.first }.forEach { (sheetNumber, rows) ->
+                appendOfficeText(output, "[Sheet $sheetNumber]\n")
+                appendOfficeText(output, rows)
+                appendOfficeText(output, "\n")
+            }
+            val text = output.toString().trim()
             ExtractionOutcome(
                 text = text,
-                parserName = "XLSX OpenXML Cell Extractor v1",
-                pageCount = sheetEntries.size.coerceAtLeast(1),
-                warning = if (text.isBlank()) "XLSX workbook contained no readable cell text." else null,
+                parserName = parserName,
+                pageCount = sheets.size,
+                warning = when {
+                    sheets.isEmpty() -> "XLSX contains no recognised worksheet XML entries."
+                    text.isBlank() -> "XLSX workbook contained no readable cell text."
+                    else -> null
+                },
                 supportLevel = FormatSupportLevel.STRUCTURE_AND_TEXT
             )
-        } catch (t: Throwable) {
-            ExtractionOutcome("", "XLSX OpenXML Cell Extractor v1", 0, "XLSX extraction failed: ${t.message}")
+        } catch (failure: Exception) {
+            ExtractionOutcome(
+                text = "",
+                parserName = parserName,
+                pageCount = 0,
+                warning = "XLSX extraction failed safely: ${failure.message ?: "invalid or oversized archive"}"
+            )
         }
     }
 
     private fun parseSharedStrings(stream: InputStream): List<String> {
         val result = mutableListOf<String>()
-        val factory = XmlPullParserFactory.newInstance()
-        val parser = factory.newPullParser()
-        parser.setInput(stream, "UTF-8")
+        val parser = createSafeXmlParser(stream)
         var current = StringBuilder()
-        var inSi = false
+        var inSharedString = false
+        var totalCharacters = 0
         var event = parser.eventType
+
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
-                XmlPullParser.START_TAG -> if (parser.name == "si") {
-                    inSi = true
+                XmlPullParser.START_TAG -> if (xmlLocalName(parser.name) == "si") {
+                    check(result.size < 100_000) { "XLSX shared-string table contains too many values." }
+                    inSharedString = true
                     current = StringBuilder()
                 }
-                XmlPullParser.TEXT -> if (inSi) current.append(parser.text)
-                XmlPullParser.END_TAG -> if (parser.name == "si") {
-                    result.add(current.toString())
-                    inSi = false
+                XmlPullParser.TEXT -> if (inSharedString) {
+                    val value = parser.text.orEmpty()
+                    check(value.length <= MAX_OFFICE_EXTRACTED_TEXT_CHARS - totalCharacters) {
+                        "XLSX shared-string table exceeds the extracted-text limit."
+                    }
+                    current.append(value)
+                    totalCharacters += value.length
+                }
+                XmlPullParser.END_TAG -> if (xmlLocalName(parser.name) == "si") {
+                    result += current.toString()
+                    inSharedString = false
                 }
             }
             event = parser.next()
@@ -758,93 +910,144 @@ class DocumentIngestionService(
         return result
     }
 
-    private fun parseXlsxSheetXml(xml: String, sharedStrings: List<String>): String {
-        val sb = StringBuilder()
-        val factory = XmlPullParserFactory.newInstance()
-        val parser = factory.newPullParser()
-        parser.setInput(xml.reader())
+    private fun parseXlsxSheetXml(stream: InputStream, sharedStrings: List<String>): String {
+        val output = StringBuilder()
+        val parser = createSafeXmlParser(stream)
         var currentRef = ""
         var currentType = ""
-        var readingVal = false
-        var readingInline = false
+        var readingValue = false
+        var readingInlineText = false
         var rowEntries = mutableListOf<String>()
+        var rowCharacters = 0
         var event = parser.eventType
+
+        fun addCell(value: String) {
+            if (value.isBlank()) return
+            val cell = "$currentRef:$value"
+            check(cell.length <= MAX_OFFICE_EXTRACTED_TEXT_CHARS - output.length - rowCharacters) {
+                "XLSX worksheet text exceeds the extracted-text limit."
+            }
+            rowEntries += cell
+            rowCharacters += cell.length
+        }
+
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
-                XmlPullParser.START_TAG -> when (parser.name) {
-                    "row" -> rowEntries = mutableListOf()
+                XmlPullParser.START_TAG -> when (xmlLocalName(parser.name)) {
+                    "row" -> {
+                        rowEntries = mutableListOf()
+                        rowCharacters = 0
+                    }
                     "c" -> {
                         currentRef = parser.getAttributeValue(null, "r").orEmpty()
                         currentType = parser.getAttributeValue(null, "t").orEmpty()
                     }
-                    "v" -> readingVal = true
-                    "t" -> if (currentType == "inlineStr") readingInline = true
+                    "v" -> readingValue = true
+                    "t" -> if (currentType == "inlineStr") readingInlineText = true
                 }
                 XmlPullParser.TEXT -> {
-                    val txt = parser.text.orEmpty()
-                    if (readingVal) {
+                    val value = parser.text.orEmpty()
+                    if (readingValue) {
                         val resolved = if (currentType == "s") {
-                            sharedStrings.getOrNull(txt.toIntOrNull() ?: -1).orEmpty()
-                        } else txt
-                        if (resolved.isNotBlank()) rowEntries.add("$currentRef:$resolved")
-                    } else if (readingInline && txt.isNotBlank()) {
-                        rowEntries.add("$currentRef:$txt")
+                            sharedStrings.getOrNull(value.toIntOrNull() ?: -1).orEmpty()
+                        } else value
+                        addCell(resolved)
+                    } else if (readingInlineText) {
+                        addCell(value)
                     }
                 }
-                XmlPullParser.END_TAG -> when (parser.name) {
-                    "v" -> readingVal = false
-                    "t" -> readingInline = false
-                    "row" -> if (rowEntries.isNotEmpty()) sb.appendLine(rowEntries.joinToString(" | "))
+                XmlPullParser.END_TAG -> when (xmlLocalName(parser.name)) {
+                    "v" -> readingValue = false
+                    "t" -> readingInlineText = false
+                    "c" -> {
+                        currentRef = ""
+                        currentType = ""
+                    }
+                    "row" -> if (rowEntries.isNotEmpty()) {
+                        appendOfficeText(output, rowEntries.joinToString(" | "))
+                        appendOfficeText(output, "\n")
+                        rowEntries = mutableListOf()
+                        rowCharacters = 0
+                    }
                 }
             }
             event = parser.next()
         }
-        return sb.toString().trim()
+        return output.toString().trim()
     }
 
     private fun extractPptxXml(file: File): ExtractionOutcome {
+        val parserName = "PPTX OpenXML bounded slide extractor v2"
         return try {
             val slides = mutableListOf<Pair<Int, String>>()
-            ZipInputStream(file.inputStream()).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    val name = entry.name
-                    if (name.startsWith("ppt/slides/slide") && name.endsWith(".xml")) {
-                        val slideNum = Regex("slide(\\d+)\\.xml").find(name)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-                        val text = extractXmlTextNodes(zis.bufferedReader(Charsets.UTF_8).readText())
-                        if (text.isNotBlank()) slides.add(slideNum to text)
+            var slideCount = 0
+            var totalSlideCharacters = 0
+
+            forEachBoundedZipEntry(file) { name, stream ->
+                val match = Regex("^ppt/slides/slide(\\d+)\\.xml$").matchEntire(name)
+                if (match != null) {
+                    val slideNumber = match.groupValues[1].toIntOrNull()
+                        ?: error("PPTX slide filename has an invalid index.")
+                    check(slides.none { it.first == slideNumber }) {
+                        "PPTX contains duplicate slide entries."
                     }
-                    entry = zis.nextEntry
+                    slideCount += 1
+                    val text = extractXmlTextNodes(stream)
+                    check(text.length <= MAX_OFFICE_EXTRACTED_TEXT_CHARS - totalSlideCharacters) {
+                        "PPTX extracted text exceeds the supported safety limit."
+                    }
+                    totalSlideCharacters += text.length
+                    if (text.isNotBlank()) slides += slideNumber to text
                 }
             }
+
             val combined = slides.sortedBy { it.first }
-                .joinToString("\n\n") { (num, body) -> "[Slide $num]\n$body" }
+                .joinToString("\n\n") { (number, body) -> "[Slide $number]\n$body" }
+                .also {
+                    require(it.length <= MAX_OFFICE_EXTRACTED_TEXT_CHARS) {
+                        "PPTX extracted text exceeds the supported safety limit."
+                    }
+                }
                 .trim()
+
             ExtractionOutcome(
                 text = combined,
-                parserName = "PPTX OpenXML Slide Extractor v1",
-                pageCount = slides.size.coerceAtLeast(1),
-                warning = if (combined.isBlank()) "PPTX contained no extractable slide text." else null,
+                parserName = parserName,
+                pageCount = slideCount,
+                warning = when {
+                    slideCount == 0 -> "PPTX contains no recognised slide XML entries."
+                    combined.isBlank() -> "PPTX contained no extractable slide text."
+                    else -> null
+                },
                 supportLevel = FormatSupportLevel.STRUCTURE_AND_TEXT
             )
-        } catch (t: Throwable) {
-            ExtractionOutcome("", "PPTX OpenXML Slide Extractor v1", 0, "PPTX extraction failed: ${t.message}")
+        } catch (failure: Exception) {
+            ExtractionOutcome(
+                text = "",
+                parserName = parserName,
+                pageCount = 0,
+                warning = "PPTX extraction failed safely: ${failure.message ?: "invalid or oversized archive"}"
+            )
         }
     }
 
-    private fun extractXmlTextNodes(xml: String): String {
-        val sb = StringBuilder()
-        val parser = XmlPullParserFactory.newInstance().newPullParser()
-        parser.setInput(xml.reader())
+    private fun extractXmlTextNodes(stream: InputStream): String {
+        val output = StringBuilder()
+        val parser = createSafeXmlParser(stream)
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
-                XmlPullParser.START_TAG -> if (parser.name == "p" && sb.isNotEmpty()) sb.append("\n")
-                XmlPullParser.TEXT -> if (!parser.text.isNullOrBlank()) sb.append(parser.text).append(" ")
+                XmlPullParser.START_TAG -> if (xmlLocalName(parser.name) == "p" && output.isNotEmpty()) {
+                    appendOfficeText(output, "\n")
+                }
+                XmlPullParser.TEXT -> if (!parser.text.isNullOrBlank()) {
+                    appendOfficeText(output, parser.text)
+                    appendOfficeText(output, " ")
+                }
             }
             event = parser.next()
         }
-        return sb.toString().replace(Regex("[ ]+"), " ").trim()
+        return output.toString().replace(Regex("[ ]+"), " ").trim()
     }
 
     private fun verifyMagicMime(file: File, ext: String, declaredMime: String): String {
@@ -902,46 +1105,48 @@ class DocumentIngestionService(
     }
 
     private fun extractDocxXml(file: File): ExtractionOutcome {
+        val parserName = "DOCX OpenXML bounded document extractor v3"
         return try {
-            val sb = StringBuilder()
-            ZipInputStream(file.inputStream()).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    if (entry.name == "word/document.xml") {
-                        val factory = XmlPullParserFactory.newInstance()
-                        val parser = factory.newPullParser()
-                        parser.setInput(zis, "UTF-8")
-                        var eventType = parser.eventType
-                        while (eventType != XmlPullParser.END_DOCUMENT) {
-                            when (eventType) {
-                                XmlPullParser.START_TAG -> {
-                                    if (parser.name == "p" && sb.isNotEmpty()) sb.append("\n")
-                                }
-                                XmlPullParser.TEXT -> {
-                                    sb.append(parser.text)
-                                }
-                            }
-                            eventType = parser.next()
+            val output = StringBuilder()
+            var documentXmlSeen = false
+
+            forEachBoundedZipEntry(file) { name, stream ->
+                if (name == "word/document.xml") {
+                    check(!documentXmlSeen) { "DOCX contains duplicate document.xml entries." }
+                    documentXmlSeen = true
+                    val parser = createSafeXmlParser(stream)
+                    var event = parser.eventType
+                    while (event != XmlPullParser.END_DOCUMENT) {
+                        when (event) {
+                            XmlPullParser.START_TAG -> if (
+                                xmlLocalName(parser.name) == "p" && output.isNotEmpty()
+                            ) appendOfficeText(output, "\n")
+                            XmlPullParser.TEXT -> appendOfficeText(output, parser.text.orEmpty())
                         }
-                        break
+                        event = parser.next()
                     }
-                    entry = zis.nextEntry
                 }
             }
-            val text = sb.toString().trim()
+
+            val text = output.toString().trim()
             ExtractionOutcome(
                 text = text,
-                parserName = "DOCX OpenXML PullParser v2",
-                pageCount = (text.length / 2200).coerceAtLeast(1),
-                warning = if (text.isBlank()) "DOCX contained no extractable body text." else null,
+                parserName = parserName,
+                // DOCX physical pagination is renderer-dependent; zero means unknown.
+                pageCount = 0,
+                warning = when {
+                    !documentXmlSeen -> "DOCX is missing word/document.xml."
+                    text.isBlank() -> "DOCX contained no extractable body text."
+                    else -> null
+                },
                 supportLevel = FormatSupportLevel.STRUCTURE_AND_TEXT
             )
-        } catch (t: Throwable) {
+        } catch (failure: Exception) {
             ExtractionOutcome(
                 text = "",
-                parserName = "DOCX OpenXML PullParser v2",
+                parserName = parserName,
                 pageCount = 0,
-                warning = "DOCX extraction failed: ${t.message}"
+                warning = "DOCX extraction failed safely: ${failure.message ?: "invalid or oversized archive"}"
             )
         }
     }
