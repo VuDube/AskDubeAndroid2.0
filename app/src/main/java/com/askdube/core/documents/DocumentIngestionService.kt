@@ -1194,7 +1194,7 @@ class DocumentIngestionService(
         )
     }
 
-    private fun chunkText(
+    internal fun chunkText(
         documentId: String,
         documentTitle: String,
         matterId: String?,
@@ -1203,64 +1203,81 @@ class DocumentIngestionService(
         ocrDerived: Boolean,
         createdAt: Long
     ): List<DocumentChunkEntity> {
-        val paragraphs = text.split(Regex("\\n\\s*\\n|\\r\\n\\r\\n"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .ifEmpty { listOf(text) }
+        data class LocatedParagraph(val text: String, val pageNumber: Int)
+
+        val locatedParagraphs = mutableListOf<LocatedParagraph>()
+        var currentSourcePage = 0
+        val pageMarker = Regex("^\\[Page\\s+(\\d+)]$")
+
+        text.split(Regex("\\n\\s*\\n|\\r\\n\\r\\n")).forEach { rawBlock ->
+            val block = rawBlock.trim()
+            if (block.isBlank()) return@forEach
+
+            val lines = block.lines()
+            val marker = pageMarker.matchEntire(lines.firstOrNull().orEmpty().trim())
+            val paragraphText = if (marker != null) {
+                currentSourcePage = marker.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: 0
+                lines.drop(1).joinToString("\n").trim()
+            } else {
+                block
+            }
+
+            if (paragraphText.startsWith("[OCR LIMIT]")) return@forEach
+            if (paragraphText.isNotBlank()) {
+                locatedParagraphs += LocatedParagraph(paragraphText, currentSourcePage)
+            }
+        }
 
         val chunks = mutableListOf<DocumentChunkEntity>()
+        if (locatedParagraphs.isEmpty()) return chunks
+
         val buffer = StringBuilder()
-        var paraStart = 1
-        var currentPara = 1
-        var chunkIdx = 0
+        var bufferPageNumber = locatedParagraphs.first().pageNumber
+        var paragraphStart = 1
+        var nextParagraphNumber = 1
+        var chunkIndex = 0
 
-        for (para in paragraphs) {
-            if (buffer.length + para.length > 900 && buffer.isNotEmpty()) {
-                chunks.add(
-                    DocumentChunkEntity(
-                        chunkId = IdGenerator.newId(),
-                        documentId = documentId,
-                        documentTitle = documentTitle,
-                        matterId = matterId,
-                        chunkIndex = chunkIdx,
-                        pageNumber = (chunkIdx / 3) + 1,
-                        paragraphStart = paraStart,
-                        paragraphEnd = (currentPara - 1).coerceAtLeast(paraStart),
-                        headingPath = "Section ${chunkIdx + 1}",
-                        content = buffer.toString().trim(),
-                        sha256Hash = sha256Hash,
-                        ocrDerived = ocrDerived,
-                        createdAt = createdAt
-                    )
-                )
-                chunkIdx++
-                buffer.clear()
-                paraStart = currentPara
-            }
-            if (buffer.isNotEmpty()) buffer.append("\n\n")
-            buffer.append(para)
-            currentPara++
-        }
-
-        if (buffer.isNotEmpty()) {
-            chunks.add(
-                DocumentChunkEntity(
-                    chunkId = IdGenerator.newId(),
-                    documentId = documentId,
-                    documentTitle = documentTitle,
-                    matterId = matterId,
-                    chunkIndex = chunkIdx,
-                    pageNumber = (chunkIdx / 3) + 1,
-                    paragraphStart = paraStart,
-                    paragraphEnd = (currentPara - 1).coerceAtLeast(paraStart),
-                    headingPath = "Section ${chunkIdx + 1}",
-                    content = buffer.toString().trim(),
-                    sha256Hash = sha256Hash,
-                    ocrDerived = ocrDerived,
-                    createdAt = createdAt
-                )
+        fun flushChunk() {
+            if (buffer.isEmpty()) return
+            chunks += DocumentChunkEntity(
+                chunkId = IdGenerator.newId(),
+                documentId = documentId,
+                documentTitle = documentTitle,
+                matterId = matterId,
+                chunkIndex = chunkIndex,
+                pageNumber = bufferPageNumber,
+                paragraphStart = paragraphStart,
+                paragraphEnd = (nextParagraphNumber - 1).coerceAtLeast(paragraphStart),
+                headingPath = "Extracted block ${chunkIndex + 1}",
+                content = buffer.toString().trim(),
+                sha256Hash = sha256Hash,
+                ocrDerived = ocrDerived,
+                createdAt = createdAt
             )
+            chunkIndex += 1
+            buffer.clear()
+            paragraphStart = nextParagraphNumber
         }
+
+        for (paragraph in locatedParagraphs) {
+            if (
+                buffer.isNotEmpty() &&
+                (bufferPageNumber != paragraph.pageNumber || buffer.length + paragraph.text.length > 900)
+            ) {
+                flushChunk()
+            }
+
+            if (buffer.isEmpty()) {
+                bufferPageNumber = paragraph.pageNumber
+                paragraphStart = nextParagraphNumber
+            } else {
+                buffer.append("\n\n")
+            }
+            buffer.append(paragraph.text)
+            nextParagraphNumber += 1
+        }
+        flushChunk()
         return chunks
     }
+
 }

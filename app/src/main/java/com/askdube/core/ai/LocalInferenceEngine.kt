@@ -421,7 +421,8 @@ class LocalInferenceManager(
             chunks.forEachIndexed { idx, chunk ->
                 val excerpt = chunk.content.replace("\n", " ").take(260)
                 val ocrTag = if (chunk.ocrDerived) " [OCR-Derived — Verify]" else ""
-                sb.appendLine("${idx + 1}. **${chunk.documentTitle}** (Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd})$ocrTag: \"$excerpt\"")
+                val pageLabel = chunk.pageNumber.takeIf { it > 0 }?.let { "Page $it" } ?: "Page locator unavailable"
+                sb.appendLine("${idx + 1}. **${chunk.documentTitle}** ($pageLabel; extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd})$ocrTag: \"$excerpt\"")
             }
         } else {
             sb.appendLine("- Source gap: zero indexed passages returned for this query inside $matterLabel.")
@@ -454,7 +455,7 @@ class LocalInferenceManager(
         sb.appendLine("### 6. Application to the Facts")
         sb.appendLine(
             if (chunks.isNotEmpty()) {
-                "Matched ${citations.count { it.verifiedInLocalStore }} SHA-256 verified local citation(s). Tap citation chips below to inspect original page locators."
+                "Matched ${citations.count { it.verifiedInLocalStore }} locally stored chunk(s). This validates the stored quote and chunk hash reference only; it does not independently verify original-file integrity, page pinpoints or legal propositions."
             } else {
                 "Cannot apply legal rules to unverified facts without source documents in **$matterLabel**."
             }
@@ -494,7 +495,8 @@ class LocalInferenceManager(
             sb.appendLine("- None retrieved from local matter storage.")
         } else {
             citations.forEach { cit ->
-                sb.appendLine("- ${cit.documentTitle} | Page ${cit.pageNumber}, ${cit.paragraphRange} | SHA-256 ${cit.sha256Prefix} | Verified=${cit.verifiedInLocalStore}")
+                val pageLabel = cit.pageNumber.takeIf { it > 0 }?.let { "Page $it" } ?: "Page locator unavailable"
+                sb.appendLine("- ${cit.documentTitle} | $pageLabel; ${cit.paragraphRange} | Stored chunk match=${cit.verifiedInLocalStore}; SHA-256 prefix=${cit.sha256Prefix}")
             }
         }
         sb.appendLine()

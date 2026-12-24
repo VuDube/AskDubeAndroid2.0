@@ -377,7 +377,7 @@ fun ChatScreen(
                                                         },
                                                         label = {
                                                             Text(
-                                                                "${cit.documentTitle} (p.${cit.pageNumber})",
+                                                                "${cit.documentTitle}${cit.pageNumber.takeIf { it > 0 }?.let { " (p.$it)" } ?: " (page unavailable)"}",
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
@@ -534,11 +534,14 @@ fun ChatScreen(
             ) {
                 Text("Source Citation Detail", style = MaterialTheme.typography.titleMedium)
                 StatusBadge(
-                    label = if (cit.ocrDerived) "OCR-Derived (Verify)" else "Verified Local Chunk",
+                    label = if (cit.ocrDerived) "OCR-Derived (Verify)" else "Stored Chunk Matched",
                     tone = if (cit.ocrDerived) BadgeTone.WARNING else BadgeTone.SUCCESS
                 )
                 Text("Document: ${cit.documentTitle}", fontWeight = FontWeight.SemiBold)
-                Text("Locator: Page ${cit.pageNumber}, ${cit.paragraphRange}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Locator: ${cit.pageNumber.takeIf { it > 0 }?.let { "Page $it; " } ?: "Page locator unavailable; "}${cit.paragraphRange}",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Text("SHA-256 Prefix: ${cit.sha256Prefix}", style = MaterialTheme.typography.labelSmall)
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,

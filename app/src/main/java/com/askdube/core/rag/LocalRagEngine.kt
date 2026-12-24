@@ -89,10 +89,12 @@ object PromptInjectionSanitizer {
                 val lower = chunk.content.lowercase()
                 suspiciousPatterns.forEach { pattern ->
                     if (lower.contains(pattern)) {
-                        signals.add("${chunk.documentTitle} (p.${chunk.pageNumber}): '$pattern'")
+                        val pageLabel = chunk.pageNumber.takeIf { it > 0 }?.let { "p.$it" } ?: "page locator unavailable"
+                        signals.add("${chunk.documentTitle} ($pageLabel): '$pattern'")
                     }
                 }
-                appendLine("<<<UNTRUSTED_DOCUMENT_CONTENT doc=\"${chunk.documentTitle}\" page=\"${chunk.pageNumber}\" sha256=\"${chunk.sha256Hash.take(12)}\">>>")
+                val pageAttribute = chunk.pageNumber.takeIf { it > 0 }?.toString() ?: "unavailable"
+                appendLine("<<<UNTRUSTED_DOCUMENT_CONTENT doc=\"${chunk.documentTitle}\" page=\"$pageAttribute\" sha256=\"${chunk.sha256Hash.take(12)}\">>>")
                 appendLine(chunk.content)
                 appendLine("<<<END_UNTRUSTED_DOCUMENT_CONTENT>>>")
                 appendLine()
@@ -161,9 +163,9 @@ class LocalRagEngine(private val documentDao: DocumentDao) {
                 documentTitle = chunk.documentTitle,
                 pageNumber = chunk.pageNumber,
                 paragraphRange = if (chunk.paragraphStart == chunk.paragraphEnd) {
-                    "para ${chunk.paragraphStart}"
+                    "extracted block ${chunk.paragraphStart}"
                 } else {
-                    "paras ${chunk.paragraphStart}-${chunk.paragraphEnd}"
+                    "extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd}"
                 },
                 quoteExcerpt = chunk.content.take(280),
                 sha256Prefix = chunk.sha256Hash.take(12),

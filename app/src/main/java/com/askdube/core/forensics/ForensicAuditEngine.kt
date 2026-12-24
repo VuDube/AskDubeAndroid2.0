@@ -193,7 +193,11 @@ class ForensicAuditEngine(
                                 partyInvolved = detectPartyHint(sentence),
                                 sourceDocumentId = chunk.documentId,
                                 sourceDocumentTitle = chunk.documentTitle,
-                                sourceLocator = "Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd}",
+                                sourceLocator = buildString {
+                                    if (chunk.pageNumber > 0) append("Page ${chunk.pageNumber}; ")
+                                    else append("Page locator unavailable; ")
+                                    append("extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd}")
+                                },
                                 supportingPassage = sentence.take(300),
                                 reviewStatus = ReviewDecisionStatus.UNREVIEWED.name,
                                 createdAt = now
@@ -270,7 +274,7 @@ class ForensicAuditEngine(
                             beneficiary = "Counterparty / Court",
                             dueDateLabel = extractDateSignal(s)?.first ?: "Check contract/order",
                             status = "Unverified",
-                            sourceRef = "${chunk.documentTitle} (p.${chunk.pageNumber})",
+                            sourceRef = "${chunk.documentTitle} (${chunk.pageNumber.takeIf { it > 0 }?.let { "p.$it" } ?: "page locator unavailable"}; extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd})",
                             createdAt = now
                         )
                     )

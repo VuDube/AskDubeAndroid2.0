@@ -174,6 +174,38 @@ class DocumentParsersAndExportTest {
     }
 
     @Test
+    fun chunker_neverInventsPageNumbersAndHonoursExplicitOcrPageMarkers() {
+        val hash = "a".repeat(64)
+        val located = ingestionService.chunkText(
+            documentId = "doc-located",
+            documentTitle = "scan.pdf",
+            matterId = "matter-located",
+            text = "[Page 3]\nThe first independently OCR-labelled page contains this original text.\n\n" +
+                "[Page 7]\nThe second independently OCR-labelled page contains another original passage.\n\n" +
+                "[OCR LIMIT]\nThe remaining pages were not processed.",
+            sha256Hash = hash,
+            ocrDerived = true,
+            createdAt = 1L
+        )
+
+        assertEquals(listOf(3, 7), located.map { it.pageNumber })
+        assertTrue(located.none { it.content.contains("[Page") || it.content.contains("[OCR LIMIT]") })
+
+        val unlocated = ingestionService.chunkText(
+            documentId = "doc-unlocated",
+            documentTitle = "contract.docx",
+            matterId = "matter-located",
+            text = "First extracted paragraph without a source page.\n\nSecond extracted paragraph without a source page.",
+            sha256Hash = hash,
+            ocrDerived = false,
+            createdAt = 2L
+        )
+        assertTrue(unlocated.isNotEmpty())
+        assertTrue(unlocated.all { it.pageNumber == 0 })
+        assertTrue(unlocated.all { it.headingPath.startsWith("Extracted block ") })
+    }
+
+    @Test
     fun promptInjectionSanitizer_detectsAdversarialDirectives() {
         val chunks = listOf(
             DocumentChunkEntity(
