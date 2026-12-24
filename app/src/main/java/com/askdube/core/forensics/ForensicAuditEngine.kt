@@ -1,7 +1,6 @@
 package com.askdube.core.forensics
 
 import com.askdube.core.common.DateTimeUtils
-import com.askdube.core.common.IdGenerator
 import com.askdube.core.database.AdmissionsDenialsEntity
 import com.askdube.core.database.AuditEventEntity
 import com.askdube.core.database.ChronologyEventEntity
@@ -23,6 +22,7 @@ import com.askdube.core.database.WorkflowStepEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
+import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -81,7 +81,21 @@ class ForensicAuditEngine(
             allChunks.addAll(documentChunks)
         }
 
-        val runId = IdGenerator.newId()
+        val fingerprintParts = mutableListOf(
+            "forensic-audit-v1", matterId, auditName.trim(),
+            includeChronology.toString(), includeFinancials.toString(),
+            includeObligations.toString(), includeContradictions.toString()
+        )
+        allMatterDocs.sortedBy { it.id }.forEach { document ->
+            fingerprintParts += document.id
+            fingerprintParts += document.sha256Hash
+            fingerprintParts += document.updatedAt.toString()
+        }
+        allChunks.sortedBy { it.chunkId }.forEach { chunk ->
+            fingerprintParts += chunk.chunkId
+            fingerprintParts += chunk.sha256Hash
+        }
+        val runId = stableId(*fingerprintParts.toTypedArray())
         val now = DateTimeUtils.nowMillis()
         val warnings = mutableListOf<String>()
         val totalStages = 9
@@ -91,7 +105,7 @@ class ForensicAuditEngine(
             stepCount++
             auditDao.upsertWorkflowStep(
                 WorkflowStepEntity(
-                    id = IdGenerator.newId(),
+                    id = stableId(runId, "step", index.toString()),
                     workflowRunId = runId,
                     stepIndex = index,
                     stepName = name,
@@ -166,7 +180,7 @@ class ForensicAuditEngine(
                     if (parsedDate != null) {
                         forensicDao.upsertChronologyEvent(
                             ChronologyEventEntity(
-                                id = IdGenerator.newId(),
+                                id = stableId(runId, "chronology", chunk.chunkId, sentence),
                                 matterId = matterId,
                                 dateLabel = parsedDate.first,
                                 isApproximateDate = false,
@@ -211,7 +225,7 @@ class ForensicAuditEngine(
                                 sentence.contains("refund", true)
                             forensicDao.upsertFinancial(
                                 FinancialEntryEntity(
-                                    id = IdGenerator.newId(),
+                                    id = stableId(runId, "financial", chunk.chunkId, sentence, numericStr),
                                     matterId = matterId,
                                     dateLabel = extractDateSignal(sentence)?.first ?: "Date not specified",
                                     description = sentence.take(180),
@@ -245,7 +259,7 @@ class ForensicAuditEngine(
                 for (s in obligationSentences) {
                     forensicDao.upsertObligation(
                         ObligationEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "obligation", chunk.chunkId, s),
                             matterId = matterId,
                             title = s.take(180),
                             obligor = detectPartyHint(s).ifBlank { "Party to be verified" },
@@ -269,7 +283,7 @@ class ForensicAuditEngine(
             if (evidenceCount < 20 && sentences.isNotEmpty()) {
                 forensicDao.upsertEvidence(
                     EvidenceItemEntity(
-                        id = IdGenerator.newId(),
+                        id = stableId(runId, "evidence", chunk.chunkId),
                         matterId = matterId,
                         evidenceCode = "EV-${(evidenceCount + 1).toString().padStart(3, '0')}",
                         description = sentences.first().take(180),
@@ -307,7 +321,7 @@ class ForensicAuditEngine(
                 if (classification != null && admissionsCount < 25) {
                     forensicDao.upsertAdmissionDenial(
                         AdmissionsDenialsEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "admission", chunk.chunkId, sentence, classification),
                             matterId = matterId,
                             classification = classification,
                             partyName = detectPartyHint(sentence).ifBlank { "Verify declarant" },
@@ -346,7 +360,7 @@ class ForensicAuditEngine(
                     contradictionCount++
                     forensicDao.upsertContradiction(
                         ContradictionEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "contradiction-money", first.key, second.key, first.value.joinToString("|"), second.value.joinToString("|")),
                             matterId = matterId,
                             issueCode = "CON-${contradictionCount.toString().padStart(3, '0')}",
                             propositionA = "References amount(s): ${first.value.take(3).joinToString(", ")}",
@@ -377,7 +391,7 @@ class ForensicAuditEngine(
                     contradictionCount++
                     forensicDao.upsertContradiction(
                         ContradictionEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "contradiction-date", firstD.key, secondD.key, firstD.value.joinToString("|"), secondD.value.joinToString("|")),
                             matterId = matterId,
                             issueCode = "CON-${contradictionCount.toString().padStart(3, '0')}",
                             propositionA = "Cites date(s): ${firstD.value.take(3).joinToString(", ")}",
@@ -408,7 +422,7 @@ class ForensicAuditEngine(
         detectedParties.forEach { (role, docTitle) ->
             matterDao.upsertParty(
                 MatterPartyEntity(
-                    id = IdGenerator.newId(),
+                    id = stableId(runId, "party", role, docTitle),
                     matterId = matterId,
                     name = "$role (Identify party name)",
                     partyType = "Identified Legal Role",
@@ -428,7 +442,7 @@ class ForensicAuditEngine(
                 if (seenAuthorities.add(raw.lowercase()) && authoritiesCount < 20) {
                     forensicDao.upsertLegalAuthority(
                         LegalAuthorityEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "authority-act", chunk.chunkId, raw),
                             matterId = matterId,
                             citationTitle = raw,
                             authorityType = "Legislation",
@@ -449,7 +463,7 @@ class ForensicAuditEngine(
                 if (seenAuthorities.add(raw.lowercase()) && authoritiesCount < 20) {
                     forensicDao.upsertLegalAuthority(
                         LegalAuthorityEntity(
-                            id = IdGenerator.newId(),
+                            id = stableId(runId, "authority-case", chunk.chunkId, raw),
                             matterId = matterId,
                             citationTitle = raw,
                             authorityType = "Judgment",
@@ -493,7 +507,7 @@ class ForensicAuditEngine(
         )
         auditDao.insertAuditEvent(
             AuditEventEntity(
-                id = IdGenerator.newId(),
+                id = stableId(runId, "completion-event"),
                 matterId = matterId,
                 eventType = "FORENSIC_AUDIT_COMPLETED",
                 description = summaryText,
@@ -516,6 +530,12 @@ class ForensicAuditEngine(
         )
     }
 
+    private fun stableId(vararg parts: String): String {
+        val input = parts.joinToString(separator = "\u0000").toByteArray(Charsets.UTF_8)
+        val digest = MessageDigest.getInstance("SHA-256").digest(input)
+        val hex = digest.take(16).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+        return "fa_$hex"
+    }
     internal fun extractDateSignal(text: String): Pair<String, Long>? {
         val isoRegex = Regex("\\b(20\\d{2}|19\\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])\\b")
         isoRegex.find(text)?.let { match ->

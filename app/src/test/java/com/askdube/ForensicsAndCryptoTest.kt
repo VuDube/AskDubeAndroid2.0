@@ -150,6 +150,43 @@ class ForensicsAndCryptoTest {
     }
 
     @Test
+    fun forensicAuditEngine_repeatedIdenticalRunIsIdempotent() = runBlocking {
+        val now = 1_700_000_000_000L
+        db.matterDao().upsertMatter(
+            MatterEntity(id = "m1", name = "Idempotent Matter", reference = "M1", type = "CIVIL", createdAt = now, updatedAt = now)
+        )
+        db.documentDao().upsertDocument(
+            DocumentEntity(
+                id = "d1", matterId = "m1", title = "Evidence", fileName = "evidence.txt",
+                mimeType = "text/plain", extension = "txt", sizeBytes = 100,
+                sha256Hash = "a".repeat(64), createdAt = now, updatedAt = now
+            )
+        )
+        db.documentDao().insertChunks(
+            listOf(DocumentChunkEntity(
+                chunkId = "c1", documentId = "d1", documentTitle = "evidence.txt", matterId = "m1",
+                chunkIndex = 0, pageNumber = 1, paragraphStart = 1, paragraphEnd = 1, headingPath = "Body",
+                content = "On 2024-03-15 the Respondent must pay R 500.00 under Prescription Act 68 of 1969.",
+                sha256Hash = "b".repeat(64), ocrDerived = false, createdAt = now
+            ))
+        )
+        val engine = ForensicAuditEngine(db.documentDao(), db.matterDao(), db.forensicDao(), db.draftingAndResearchDao())
+        suspend fun runAudit() = engine.runDeterministicAudit(
+            matterId = "m1", auditName = "Repeatable Audit", selectedDocumentIds = setOf("d1"),
+            includeChronology = true, includeFinancials = true, includeObligations = true, includeContradictions = true
+        )
+
+        val first = runAudit()
+        val chronologyCount = db.forensicDao().observeChronology("m1").first().size
+        val evidenceCount = db.forensicDao().observeEvidence("m1").first().size
+        val second = runAudit()
+
+        assertEquals(first.workflowRunId, second.workflowRunId)
+        assertEquals(chronologyCount, db.forensicDao().observeChronology("m1").first().size)
+        assertEquals(evidenceCount, db.forensicDao().observeEvidence("m1").first().size)
+        assertEquals(1, db.draftingAndResearchDao().getWorkflowRunsForMatter("m1").size)
+    }
+    @Test
     fun forensicAuditEngine_invalidCalendarDatesAreNeverReplacedWithCurrentDate() {
         val engine = ForensicAuditEngine(db.documentDao(), db.matterDao(), db.forensicDao(), db.draftingAndResearchDao())
         assertTrue(engine.extractDateSignal("The event occurred on 2024-02-31.") == null)
