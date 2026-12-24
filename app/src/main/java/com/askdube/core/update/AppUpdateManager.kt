@@ -321,12 +321,17 @@ class AppUpdateManager(
 
             // Publish only a fully downloaded, checksum- and signer-verified APK.
             // The temporary file shares the destination directory for an atomic same-filesystem move.
-            java.nio.file.Files.move(
-                temporaryApkFile.toPath(),
-                apkFile.toPath(),
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING
-            )
+            try {
+                java.nio.file.Files.move(
+                    temporaryApkFile.toPath(),
+                    apkFile.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (failure: Throwable) {
+                temporaryApkFile.delete()
+                throw failure
+            }
 
             val contentUri = FileProvider.getUriForFile(
                 context,

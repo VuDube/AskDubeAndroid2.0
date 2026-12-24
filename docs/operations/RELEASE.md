@@ -2,7 +2,7 @@
 
 Workflow: `.github/workflows/release.yml`.
 
-Preconditions: reviewed/merged code; passing Android unit/Robolectric, lint, debug build, gateway and Android instrumentation checks; protected default branch with required checks; confirmed repository visibility; persistent PKCS#12 release keystore; verified encrypted offline keystore/password backup downloaded and stored; configured release-signing secrets and matching certificate SHA-256 variable; configured update-manifest URL; verified Worker endpoint.
+Preconditions: `main` branch protection must be enabled with required CI, instrumentation and CodeQL checks;  reviewed/merged code; passing Android unit/Robolectric, lint, debug build, gateway and Android instrumentation checks; protected default branch with required checks; confirmed repository visibility; persistent PKCS#12 release keystore; verified encrypted offline keystore/password backup downloaded and stored; configured release-signing secrets and matching certificate SHA-256 variable; configured update-manifest URL; verified Worker endpoint.
 
 The workflow accepts a `vX.Y.Z` tag or manual dispatch from `main`/`master`. It checks the commit is contained in `main`, validates the signing certificate, runs tests, builds the minified release APK, verifies its signature and publishes the APK plus SHA-256 checksum. It does not build an AAB.
 
