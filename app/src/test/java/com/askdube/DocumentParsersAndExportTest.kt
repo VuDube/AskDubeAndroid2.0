@@ -1,6 +1,7 @@
 package com.askdube
 
 import android.content.Context
+import android.graphics.pdf.PdfDocument
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.askdube.core.database.AskDubeDatabase
@@ -178,22 +179,53 @@ class DocumentParsersAndExportTest {
     }
 
     @Test
-    fun pdfInspector_neverTreatsRawPdfStringOperatorsAsVerifiedText() {
+    fun pdfBoxExtractsSelectableTextWithOriginalPageLocator() {
         val tempDir = File(context.cacheDir, "pdf_provenance_tests").apply { mkdirs() }
         val pdfFile = File(tempDir, "text-layer.pdf")
-        val pdfBytes = DraftQaAnalyzer.renderExportBytes(
-            "PDF provenance test",
-            "This is a deliberately long PDF text passage that must not be extracted from raw bytes as verified source text.",
-            ExportFormat.PDF
-        ).bytes
-        pdfFile.writeBytes(pdfBytes)
+        val expectedStart = "Original legal passage extracted"
+        val expectedEnd = "real page locator."
+        val expectedText = "$expectedStart from the PDF text layer with a $expectedEnd"
+        pdfFile.writeBytes(
+            DraftQaAnalyzer.renderExportBytes("PDF provenance test", expectedText, ExportFormat.PDF).bytes
+        )
 
         val outcome = ingestionService.extractFileForTest(pdfFile, "pdf", "application/pdf")
 
-        assertTrue("PDF extraction must not claim raw byte samples are parsed text.", outcome.text.isBlank())
+        assertEquals(1, outcome.pageCount)
+        assertEquals(FormatSupportLevel.FULL_TEXT, outcome.supportLevel)
+        assertTrue(outcome.text.contains(expectedStart))
+        assertTrue(outcome.pdfPageTexts.getValue(1).contains(expectedEnd))
+        val chunks = ingestionService.chunkText(
+            documentId = "pdf-page-aware",
+            documentTitle = "text-layer.pdf",
+            matterId = "matter-pdf",
+            text = outcome.text,
+            sha256Hash = "a".repeat(64),
+            ocrDerived = outcome.ocrDerived,
+            createdAt = 1L
+        )
+        assertTrue(chunks.isNotEmpty())
+        assertTrue("Selectable PDF text must retain its actual page number.", chunks.all { it.pageNumber == 1 })
+        assertFalse("Selectable text must not be mislabeled as OCR.", outcome.ocrDerived)
+    }
+
+    @Test
+    fun pdfBoxMarksBlankPagesForOfflineOcrWithoutInventingText() {
+        val tempDir = File(context.cacheDir, "pdf_blank_page_tests").apply { mkdirs() }
+        val pdfFile = File(tempDir, "blank.pdf")
+        PdfDocument().use { document ->
+            val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
+            val page = document.startPage(pageInfo)
+            document.finishPage(page)
+            pdfFile.outputStream().use(document::writeTo)
+        }
+
+        val outcome = ingestionService.extractFileForTest(pdfFile, "pdf", "application/pdf")
+
+        assertEquals(1, outcome.pageCount)
+        assertTrue(outcome.text.isBlank())
         assertEquals(FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED, outcome.supportLevel)
-        assertTrue(outcome.warning.orEmpty().contains("page-aware PDF parser") ||
-            outcome.warning.orEmpty().contains("could not be opened"))
+        assertEquals(listOf(1), outcome.pdfPagesRequiringOcr)
     }
 
     @Test
