@@ -131,34 +131,112 @@ class VaultDatabaseSecurityInstrumentedTest {
     }
 
     @Test
-    fun sqlCipherAndroidBuildSupportsFts5() {
-        val plaintextRoom = createPlaintextRoomDatabase(fts5DatabaseName, "matter-fts5-test")
-        plaintextRoom.close()
-
-        val passphrase = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 7).toByte() })
-        VaultDatabaseSecurity.migratePlaintextDatabaseForTest(
-            context = context,
-            passphrase = passphrase,
-            databaseName = fts5DatabaseName
-        )
-
-        val encryptedRoom = Room.databaseBuilder(
-            context,
-            AskDubeDatabase::class.java,
-            fts5DatabaseName
-        )
-            .openHelperFactory(SupportOpenHelperFactory(passphrase.toByteArray(Charsets.UTF_8)))
-            .allowMainThreadQueries()
-            .build()
+    fun freshProductionRoomDatabaseCreatesAndUsesFts5DirectlyUnderSqlCipher() {
+        val passphrase = ByteArray(32) { (it + 7).toByte() }
+        var encryptedRoom: AskDubeDatabase? = null
         try {
+            // This is a genuinely new database: Room's production onCreate callback must
+            // create document_chunks_fts as FTS5 through SQLCipher, not via plaintext SQLite.
+            encryptedRoom = Room.databaseBuilder(
+                context,
+                AskDubeDatabase::class.java,
+                fts5DatabaseName
+            )
+                .openHelperFactory(SupportOpenHelperFactory(passphrase.copyOf()))
+                .allowMainThreadQueries()
+                .build()
+
             val sql = encryptedRoom.openHelper.writableDatabase
-            sql.execSQL("CREATE VIRTUAL TABLE temp.fts5_probe USING fts5(content)")
-            sql.execSQL("INSERT INTO temp.fts5_probe(content) VALUES ('South African legal authority')")
-            sql.query("SELECT rowid FROM temp.fts5_probe WHERE fts5_probe MATCH 'legal'").use { cursor ->
-                assertTrue("The production SQLCipher SQLite build must support FTS5 MATCH queries.", cursor.moveToFirst())
+            val ftsSql = sql.query(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'document_chunks_fts'"
+            ).use { cursor ->
+                assertTrue("Fresh production database must create its FTS search table.", cursor.moveToFirst())
+                cursor.getString(0)
+            }
+            assertTrue("Fresh production search table must use FTS5.", ftsSql.contains("fts5", ignoreCase = true))
+            assertTrue("FTS5 must use document_chunks as external content.", ftsSql.contains("content='document_chunks'", ignoreCase = true))
+
+            val document = DocumentEntity(
+                id = "fts5-doc",
+                matterId = null,
+                title = "FTS5 integration test",
+                fileName = "fts5.txt",
+                mimeType = "text/plain",
+                extension = "txt",
+                sizeBytes = 64L,
+                sha256Hash = "a".repeat(64),
+                createdAt = 1L,
+                updatedAt = 1L
+            )
+            val chunk = DocumentChunkEntity(
+                chunkId = "fts5-doc-chunk",
+                documentId = document.id,
+                documentTitle = document.title,
+                matterId = null,
+                chunkIndex = 0,
+                pageNumber = 1,
+                paragraphStart = 1,
+                paragraphEnd = 1,
+                headingPath = "Evidence",
+                content = "Privileged original contract passage",
+                sha256Hash = document.sha256Hash,
+                ocrDerived = false,
+                createdAt = 1L
+            )
+            runBlocking {
+                encryptedRoom.documentDao().upsertDocument(document)
+                encryptedRoom.documentDao().insertChunks(listOf(chunk))
+                val firstSearch = encryptedRoom.documentDao().searchChunksFts("privileged", null, 10)
+                assertEquals(1, firstSearch.size)
+                assertEquals("fts5-doc-chunk", firstSearch.single().chunkId)
+            }
+
+            sql.execSQL(
+                "UPDATE document_chunks SET headingPath = ?, content = ? WHERE chunkId = ?",
+                arrayOf("Updated Evidence", "Updated witness statement", "fts5-doc-chunk")
+            )
+            runBlocking {
+                assertTrue(
+                    "FTS5 update trigger must remove old terms.",
+                    encryptedRoom.documentDao().searchChunksFts("privileged", null, 10).isEmpty()
+                )
+                assertEquals(
+                    "fts5-doc-chunk",
+                    encryptedRoom.documentDao().searchChunksFts("witness", null, 10).single().chunkId
+                )
+                encryptedRoom.documentDao().deleteChunksForDocument("fts5-doc")
+                assertTrue(
+                    "FTS5 deletion trigger must remove indexed text.",
+                    encryptedRoom.documentDao().searchChunksFts("witness", null, 10).isEmpty()
+                )
+            }
+
+            encryptedRoom.close()
+            encryptedRoom = null
+            val databaseFile = context.getDatabasePath(fts5DatabaseName)
+            assertFalse(
+                "A freshly created SQLCipher FTS5 database must not have a plaintext SQLite header.",
+                databaseFile.readBytes().take(16).toByteArray()
+                    .contentEquals("SQLite format 3\\u0000".toByteArray(Charsets.US_ASCII))
+            )
+
+            encryptedRoom = Room.databaseBuilder(
+                context,
+                AskDubeDatabase::class.java,
+                fts5DatabaseName
+            )
+                .openHelperFactory(SupportOpenHelperFactory(passphrase.copyOf()))
+                .allowMainThreadQueries()
+                .build()
+            runBlocking {
+                assertTrue(
+                    "Fresh SQLCipher FTS5 database must reopen with the index intact.",
+                    encryptedRoom.documentDao().searchChunksFts("witness", null, 10).isEmpty()
+                )
             }
         } finally {
-            encryptedRoom.close()
+            encryptedRoom?.close()
+            passphrase.fill(0)
         }
     }
 

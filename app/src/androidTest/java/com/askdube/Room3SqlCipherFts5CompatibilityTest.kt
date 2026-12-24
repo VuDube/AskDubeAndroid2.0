@@ -97,6 +97,43 @@ class Room3SqlCipherFts5CompatibilityTest {
                                     "VALUES (1, 'chunk-1', 'Confidential Evidence', 'Privileged contract passage alpha', 'matter-a', 0)"
                             )
                             db.execSQL("INSERT INTO document_chunks_fts(document_chunks_fts) VALUES ('rebuild')")
+                            // Mirror the four trigger statements emitted by Room's @Fts4
+                            // external-content entity. Migration must remove every one before
+                            // replacing FTS4, otherwise UPDATE/DELETE would target FTS4's docid.
+                            db.execSQL(
+                                """
+                                CREATE TRIGGER room_fts_content_sync_document_chunks_fts_BEFORE_UPDATE
+                                BEFORE UPDATE ON document_chunks BEGIN
+                                    DELETE FROM document_chunks_fts WHERE docid = OLD.rowid;
+                                END
+                                """.trimIndent()
+                            )
+                            db.execSQL(
+                                """
+                                CREATE TRIGGER room_fts_content_sync_document_chunks_fts_BEFORE_DELETE
+                                BEFORE DELETE ON document_chunks BEGIN
+                                    DELETE FROM document_chunks_fts WHERE docid = OLD.rowid;
+                                END
+                                """.trimIndent()
+                            )
+                            db.execSQL(
+                                """
+                                CREATE TRIGGER room_fts_content_sync_document_chunks_fts_AFTER_UPDATE
+                                AFTER UPDATE ON document_chunks BEGIN
+                                    INSERT INTO document_chunks_fts(docid, headingPath, content)
+                                    VALUES (NEW.rowid, NEW.headingPath, NEW.content);
+                                END
+                                """.trimIndent()
+                            )
+                            db.execSQL(
+                                """
+                                CREATE TRIGGER room_fts_content_sync_document_chunks_fts_AFTER_INSERT
+                                AFTER INSERT ON document_chunks BEGIN
+                                    INSERT INTO document_chunks_fts(docid, headingPath, content)
+                                    VALUES (NEW.rowid, NEW.headingPath, NEW.content);
+                                END
+                                """.trimIndent()
+                            )
                         }
 
                         override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
@@ -117,6 +154,23 @@ class Room3SqlCipherFts5CompatibilityTest {
             val sqlite = helper.writableDatabase
             assertTrue("The version 3 FTS4 fixture should contain the original text.", containsMatch(sqlite, "privileged"))
             AskDubeDatabase.MIGRATION_3_4.migrate(sqlite)
+
+            val oldRoomTriggerCount = sqlite.query(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'room_fts_content_sync_document_chunks_fts%'"
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                cursor.getInt(0)
+            }
+            assertEquals("All four Room FTS4 sync triggers must be removed before FTS5 goes live.", 0, oldRoomTriggerCount)
+
+            val newFtsSql = sqlite.query(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'document_chunks_fts'"
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                cursor.getString(0)
+            }
+            assertTrue("Migration must replace FTS4 with FTS5.", newFtsSql.contains("fts5", ignoreCase = true))
+            assertTrue("Migration must keep external content linked to the authoritative chunks table.", newFtsSql.contains("content='document_chunks'", ignoreCase = true))
 
             assertTrue("Migration rebuild must preserve searchable rows.", containsMatch(sqlite, "privileged"))
             sqlite.execSQL(
