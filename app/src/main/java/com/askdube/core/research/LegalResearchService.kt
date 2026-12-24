@@ -401,7 +401,7 @@ class LegalResearchService(
         )
     }
 
-    private fun querySafliiDirect(
+    private suspend fun querySafliiDirect(
         query: String,
         deidentifiedQuery: String,
         encoded: String,
@@ -410,6 +410,9 @@ class LegalResearchService(
         matterId: String?,
         now: Long
     ): Pair<List<ResearchRecordEntity>, String?> {
+        if (networkAccessPolicy?.isNetworkAllowed() != true) {
+            return emptyList<ResearchRecordEntity>() to "Direct SAFLII access is blocked because network permission is unavailable or Offline-only mode is enabled."
+        }
         val liveResults = mutableListOf<ResearchRecordEntity>()
         var warning: String? = null
         try {
