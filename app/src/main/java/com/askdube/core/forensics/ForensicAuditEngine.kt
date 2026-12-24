@@ -94,6 +94,12 @@ class ForensicAuditEngine(
         allChunks.sortedBy { it.chunkId }.forEach { chunk ->
             fingerprintParts += chunk.chunkId
             fingerprintParts += chunk.sha256Hash
+            fingerprintParts += chunk.documentTitle
+            fingerprintParts += chunk.content
+            fingerprintParts += chunk.pageNumber.toString()
+            fingerprintParts += chunk.paragraphStart.toString()
+            fingerprintParts += chunk.paragraphEnd.toString()
+            fingerprintParts += chunk.ocrDerived.toString()
         }
         val runId = stableId(*fingerprintParts.toTypedArray())
         val now = DateTimeUtils.nowMillis()
