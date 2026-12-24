@@ -298,7 +298,11 @@ class ForensicAuditEngine(
                         issueOrElement = "Extracted matter record",
                         sourceDocumentId = chunk.documentId,
                         sourceDocumentTitle = chunk.documentTitle,
-                        sourceLocator = "Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd}",
+                        sourceLocator = buildString {
+                            if (chunk.pageNumber > 0) append("Page ${chunk.pageNumber}; ")
+                            else append("Page locator unavailable; ")
+                            append("extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd}")
+                        },
                         extractedPassage = chunk.content.take(300),
                         sha256Hash = chunk.sha256Hash,
                         verificationStatus = if (chunk.ocrDerived) "OCR-derived; original source hash not independently verified" else "Original source hash not independently verified",
@@ -335,7 +339,11 @@ class ForensicAuditEngine(
                             partyName = detectPartyHint(sentence).ifBlank { "Verify declarant" },
                             statementText = sentence.take(300),
                             sourceDocumentTitle = chunk.documentTitle,
-                            sourceLocator = "Page ${chunk.pageNumber}, paras ${chunk.paragraphStart}-${chunk.paragraphEnd}",
+                            sourceLocator = buildString {
+                            if (chunk.pageNumber > 0) append("Page ${chunk.pageNumber}; ")
+                            else append("Page locator unavailable; ")
+                            append("extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd}")
+                        },
                             withoutPrejudiceFlag = isWithoutPrejudice,
                             reviewStatus = ReviewDecisionStatus.UNREVIEWED.name,
                             createdAt = now

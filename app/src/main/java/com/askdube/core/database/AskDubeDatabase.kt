@@ -37,7 +37,7 @@ import com.askdube.core.security.VaultDatabaseSecurity
         ExportArtifactEntity::class,
         PasskeyCredentialRefEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AskDubeDatabase : RoomDatabase() {
@@ -218,6 +218,82 @@ abstract class AskDubeDatabase : RoomDatabase() {
             }
         }
 
+
+        /**
+         * Version 2 stored page numbers derived from chunk order, not source metadata.
+         * Reset those estimated pinpoints and downgrade historical locator claims.
+         * The migration preserves source passages, document hashes and matter records.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE document_chunks SET pageNumber = 0 WHERE pageNumber != 0")
+
+                val historicalNotice =
+                    "Historical page locator not validated; open the original document to confirm the pinpoint."
+                db.execSQL(
+                    "UPDATE chronology_events SET sourceLocator = ? WHERE sourceLocator LIKE 'Page %'",
+                    arrayOf(historicalNotice)
+                )
+                db.execSQL(
+                    "UPDATE evidence_items SET sourceLocator = ? WHERE sourceLocator LIKE 'Page %'",
+                    arrayOf(historicalNotice)
+                )
+                db.execSQL(
+                    "UPDATE admissions_denials SET sourceLocator = ? WHERE sourceLocator LIKE 'Page %'",
+                    arrayOf(historicalNotice)
+                )
+                db.execSQL(
+                    "UPDATE obligations SET sourceRef = substr(sourceRef, 1, instr(sourceRef, ' (p.') - 1) || ' (page locator unavailable; historical pinpoint requires review)' WHERE instr(sourceRef, ' (p.') > 0"
+                )
+
+                val staleMessages = mutableListOf<Triple<String, String, String>>()
+                db.query(
+                    "SELECT id, content, citationsJson FROM chat_messages WHERE isUser = 0 AND citationsJson IS NOT NULL AND TRIM(citationsJson) NOT IN ('', '[]')"
+                ).use { cursor ->
+                    val idColumn = cursor.getColumnIndexOrThrow("id")
+                    val contentColumn = cursor.getColumnIndexOrThrow("content")
+                    val citationsColumn = cursor.getColumnIndexOrThrow("citationsJson")
+                    while (cursor.moveToNext()) {
+                        staleMessages += Triple(
+                            cursor.getString(idColumn),
+                            cursor.getString(contentColumn),
+                            cursor.getString(citationsColumn)
+                        )
+                    }
+                }
+
+                staleMessages.forEach { (id, content, citationsJson) ->
+                    val downgraded = runCatching {
+                        val citations = org.json.JSONArray(citationsJson)
+                        for (index in 0 until citations.length()) {
+                            val citation = citations.optJSONObject(index) ?: continue
+                            citation.put("pageNumber", 0)
+                            val range = citation.optString("paragraphRange")
+                            val rangeMatch = Regex("^paras? (\\d+)(?:-(\\d+))?$", RegexOption.IGNORE_CASE).matchEntire(range)
+                            val blockRange = if (rangeMatch == null) {
+                                "extracted block locator unavailable"
+                            } else {
+                                val start = rangeMatch.groupValues[1]
+                                val end = rangeMatch.groupValues[2]
+                                if (end.isBlank() || end == start) "extracted block $start"
+                                else "extracted blocks $start-$end"
+                            }
+                            citation.put("paragraphRange", blockRange)
+                            citation.put("verifiedInLocalStore", false)
+                        }
+                        citations.toString()
+                    }.getOrElse { "[]" }
+
+                    val warning = "Historical citation locations were estimated by an earlier version and must be rechecked against the original source."
+                    val updatedContent = if (content.contains(warning)) content else content + "\n\n[" + warning + "]"
+                    db.execSQL(
+                        "UPDATE chat_messages SET content = ?, citationsJson = ? WHERE id = ?",
+                        arrayOf(updatedContent, downgraded, id)
+                    )
+                }
+            }
+        }
+
         @Volatile
         private var INSTANCE: AskDubeDatabase? = null
 
@@ -231,7 +307,7 @@ abstract class AskDubeDatabase : RoomDatabase() {
                         VaultDatabaseSecurity.DATABASE_NAME
                     )
                         .openHelperFactory(security.openHelperFactory)
-                        .addMigrations(MIGRATION_1_2)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                         .build()
 
                     try {
