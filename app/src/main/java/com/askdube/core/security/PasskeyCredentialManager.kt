@@ -67,7 +67,7 @@ object PasskeyCredentialManager {
         val request = CreatePublicKeyCredentialRequest(requestJson = challengeOptionsJson)
         val response = manager.createCredential(activity, request) as CreatePublicKeyCredentialResponse
 
-        require(networkAccessPolicy.isNetworkAllowed()) {
+        require(networkAccessPolicy?.isNetworkAllowed() == true) {
             "Passkey network access was disabled before registration verification."
         }
         val verifyResult = postVerification(
@@ -122,7 +122,7 @@ object PasskeyCredentialManager {
         val credential = result.credential as? PublicKeyCredential
             ?: error("Credential Manager did not return a PublicKeyCredential.")
 
-        require(networkAccessPolicy.isNetworkAllowed()) {
+        require(networkAccessPolicy?.isNetworkAllowed() == true) {
             "Passkey network access was disabled before sign-in verification."
         }
         val verifyBody = postVerification(
