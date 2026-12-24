@@ -170,7 +170,10 @@ class Room3SqlCipherFts5CompatibilityTest {
                 cursor.getString(0)
             }
             assertTrue("Migration must replace FTS4 with FTS5.", newFtsSql.contains("fts5", ignoreCase = true))
-            assertTrue("Migration must keep external content linked to the authoritative chunks table.", newFtsSql.contains("content='document_chunks'", ignoreCase = true))
+            assertTrue(
+                "Migration must keep external content linked to the authoritative chunks table.",
+                Regex("content\\s*=\\s*'document_chunks'", RegexOption.IGNORE_CASE).containsMatchIn(newFtsSql)
+            )
 
             assertTrue("Migration rebuild must preserve searchable rows.", containsMatch(sqlite, "privileged"))
             sqlite.execSQL(

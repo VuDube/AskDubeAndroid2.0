@@ -154,7 +154,10 @@ class VaultDatabaseSecurityInstrumentedTest {
                 cursor.getString(0)
             }
             assertTrue("Fresh production search table must use FTS5.", ftsSql.contains("fts5", ignoreCase = true))
-            assertTrue("FTS5 must use document_chunks as external content.", ftsSql.contains("content='document_chunks'", ignoreCase = true))
+            assertTrue(
+                "FTS5 must use document_chunks as external content.",
+                Regex("content\\s*=\\s*'document_chunks'", RegexOption.IGNORE_CASE).containsMatchIn(ftsSql)
+            )
 
             val document = DocumentEntity(
                 id = "fts5-doc",
@@ -209,6 +212,18 @@ class VaultDatabaseSecurityInstrumentedTest {
                     "FTS5 deletion trigger must remove indexed text.",
                     encryptedRoom.documentDao().searchChunksFts("witness", null, 10).isEmpty()
                 )
+                encryptedRoom.documentDao().insertChunks(
+                    listOf(
+                        chunk.copy(
+                            chunkId = "fts5-reopen-chunk",
+                            content = "Persistent FTS5 reopen witness passage"
+                        )
+                    )
+                )
+                assertEquals(
+                    "fts5-reopen-chunk",
+                    encryptedRoom.documentDao().searchChunksFts("persistent", null, 10).single().chunkId
+                )
             }
 
             encryptedRoom.close()
@@ -229,10 +244,8 @@ class VaultDatabaseSecurityInstrumentedTest {
                 .allowMainThreadQueries()
                 .build()
             runBlocking {
-                assertTrue(
-                    "Fresh SQLCipher FTS5 database must reopen with the index intact.",
-                    encryptedRoom.documentDao().searchChunksFts("witness", null, 10).isEmpty()
-                )
+                val reopened = encryptedRoom.documentDao().searchChunksFts("persistent", null, 10)
+                assertEquals("fts5-reopen-chunk", reopened.single().chunkId)
             }
         } finally {
             encryptedRoom?.close()
