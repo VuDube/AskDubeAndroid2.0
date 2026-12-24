@@ -48,6 +48,7 @@ import com.askdube.core.database.WorkflowStepEntity
 import com.askdube.core.documents.EncryptedDocumentStorage
 import com.askdube.core.documents.MatterDeletionService
 import com.askdube.core.datastore.ThemeMode
+import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.datastore.UserPreferences
 import com.askdube.core.drafting.DraftQaAnalyzer
 import com.askdube.core.drafting.ExportFormat
@@ -100,7 +101,8 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     private val prefsRepo = app.preferencesRepository
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val appUpdateManager = AppUpdateManager(app, BuildConfig.UPDATE_MANIFEST_URL)
+    private val networkAccessPolicy = NetworkAccessPolicy(prefsRepo)
+    private val appUpdateManager = AppUpdateManager(app, BuildConfig.UPDATE_MANIFEST_URL, networkAccessPolicy)
     private val updatePreferences = app.getSharedPreferences(AppUpdateManager.UPDATE_PREFERENCES_NAME, Application.MODE_PRIVATE)
     private var updateCheckJob: Job? = null
     private val _availableUpdate = MutableStateFlow<AppUpdateManifest?>(null)
@@ -459,7 +461,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         val gateway = preferences.value.researchGatewayUrl
         val displayName = preferences.value.practitionerName
         viewModelScope.launch {
-            val outcome = PasskeyCredentialManager.registerPasskey(activity, gateway, displayName)
+            val outcome = PasskeyCredentialManager.registerPasskey(activity, gateway, displayName, networkAccessPolicy)
             outcome.onSuccess { res ->
                 db.draftingAndResearchDao().upsertPasskeyRef(
                     PasskeyCredentialRefEntity(
@@ -480,7 +482,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     fun authenticatePasskey(activity: Activity) {
         val gateway = preferences.value.researchGatewayUrl
         viewModelScope.launch {
-            val res = PasskeyCredentialManager.authenticateWithPasskey(activity, gateway)
+            val res = PasskeyCredentialManager.authenticateWithPasskey(activity, gateway, networkAccessPolicy)
             res.onSuccess { credId ->
                 logAudit(null, "PASSKEY_VERIFIED", "Verified passkey assertion ($credId)")
                 emitMessage("Passkey verified ($credId).")

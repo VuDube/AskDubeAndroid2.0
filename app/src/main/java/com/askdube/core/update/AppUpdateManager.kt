@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.askdube.BuildConfig
+import com.askdube.core.datastore.NetworkAccessPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -39,7 +40,8 @@ enum class AppUpdateInstallOutcome {
  */
 class AppUpdateManager(
     private val context: Context,
-    private val manifestUrl: String
+    private val manifestUrl: String,
+    private val networkAccessPolicy: NetworkAccessPolicy? = null
 ) {
     companion object {
         const val UPDATE_PREFERENCES_NAME = "askdube_app_updates"
@@ -61,6 +63,9 @@ class AppUpdateManager(
 
     suspend fun checkForUpdate(): AppUpdateManifest? = withContext(Dispatchers.IO) {
         if (manifestUrl.isBlank()) return@withContext null
+        check(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Network access is disabled by Offline-only mode or the network policy is unavailable."
+        }
 
         val manifestUri = URI(manifestUrl)
         require(
@@ -206,6 +211,9 @@ class AppUpdateManager(
         update: AppUpdateManifest
     ): Result<AppUpdateInstallOutcome> = withContext(Dispatchers.IO) {
         runCatching {
+            check(networkAccessPolicy?.isNetworkAllowed() == true) {
+                "Network access is disabled by Offline-only mode or the network policy is unavailable."
+            }
             require(update.versionCode > BuildConfig.VERSION_CODE) { "This update is not newer than the installed version." }
             require(update.apkSizeBytes in 1..MAX_APK_BYTES) { "APK size is outside the allowed range." }
             require(Regex("^[a-f0-9]{64}$").matches(update.sha256)) { "Invalid APK checksum." }

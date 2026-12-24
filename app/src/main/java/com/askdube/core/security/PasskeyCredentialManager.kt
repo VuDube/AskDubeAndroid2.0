@@ -7,6 +7,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetPublicKeyCredentialOption
 import androidx.credentials.PublicKeyCredential
+import com.askdube.core.datastore.NetworkAccessPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -43,8 +44,12 @@ object PasskeyCredentialManager {
     suspend fun registerPasskey(
         activity: Activity,
         gatewayBaseUrl: String,
-        practitionerDisplayName: String
+        practitionerDisplayName: String,
+        networkAccessPolicy: NetworkAccessPolicy? = null
     ): Result<PasskeyRegistrationOutcome> = runCatching {
+        require(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Passkey network access is disabled by Offline-only mode or the network policy is unavailable."
+        }
         require(gatewayBaseUrl.startsWith("https://")) {
             "A valid HTTPS relying-party gateway URL must be configured in Settings before passkey registration."
         }
@@ -62,6 +67,9 @@ object PasskeyCredentialManager {
         val request = CreatePublicKeyCredentialRequest(requestJson = challengeOptionsJson)
         val response = manager.createCredential(activity, request) as CreatePublicKeyCredentialResponse
 
+        require(networkAccessPolicy.isNetworkAllowed()) {
+            "Passkey network access was disabled before registration verification."
+        }
         val verifyResult = postVerification(
             endpoint = "${gatewayBaseUrl.trimEnd('/')}/v1/auth/passkeys/register/verify",
             payload = JSONObject()
@@ -91,8 +99,12 @@ object PasskeyCredentialManager {
 
     suspend fun authenticateWithPasskey(
         activity: Activity,
-        gatewayBaseUrl: String
+        gatewayBaseUrl: String,
+        networkAccessPolicy: NetworkAccessPolicy? = null
     ): Result<String> = runCatching {
+        require(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Passkey network access is disabled by Offline-only mode or the network policy is unavailable."
+        }
         require(gatewayBaseUrl.startsWith("https://")) {
             "A valid HTTPS relying-party gateway URL must be configured before passkey sign-in."
         }
@@ -110,6 +122,9 @@ object PasskeyCredentialManager {
         val credential = result.credential as? PublicKeyCredential
             ?: error("Credential Manager did not return a PublicKeyCredential.")
 
+        require(networkAccessPolicy.isNetworkAllowed()) {
+            "Passkey network access was disabled before sign-in verification."
+        }
         val verifyBody = postVerification(
             endpoint = "${gatewayBaseUrl.trimEnd('/')}/v1/auth/passkeys/login/verify",
             payload = JSONObject()

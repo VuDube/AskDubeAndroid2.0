@@ -40,7 +40,11 @@ class AppUpdateCheckWorker(
         if (!networkAllowed) return Result.success()
 
         val updateCheck = runCatching {
-            AppUpdateManager(applicationContext, manifestUrl).checkForUpdate()
+            AppUpdateManager(
+                applicationContext,
+                manifestUrl,
+                NetworkAccessPolicy(UserPreferencesRepository(applicationContext))
+            ).checkForUpdate()
         }
         if (updateCheck.isFailure) return Result.retry()
         val update = updateCheck.getOrNull() ?: return Result.success()
