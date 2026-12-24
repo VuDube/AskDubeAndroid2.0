@@ -4,6 +4,9 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
+import androidx.sqlite.db.SimpleSQLiteQuery
+import androidx.sqlite.db.SupportSQLiteQuery
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -98,16 +101,34 @@ interface DocumentDao {
     @Query("SELECT * FROM document_chunks WHERE matterId = :matterId ORDER BY chunkIndex ASC LIMIT :limit")
     suspend fun getChunksForMatter(matterId: String, limit: Int = 50): List<DocumentChunkEntity>
 
-    @Query(
-        """
-        SELECT dc.* FROM document_chunks dc
-        JOIN document_chunks_fts fts ON dc.rowid = fts.rowid
-        WHERE document_chunks_fts MATCH :ftsQuery
-        AND (:matterId IS NULL OR dc.matterId = :matterId)
-        LIMIT :limit
-        """
-    )
-    suspend fun searchChunksFts(ftsQuery: String, matterId: String?, limit: Int = 10): List<DocumentChunkEntity>
+    @RawQuery(observedEntities = [DocumentChunkEntity::class])
+    suspend fun searchChunksFtsRaw(query: SupportSQLiteQuery): List<DocumentChunkEntity>
+
+    /**
+     * The MATCH expression is bound as a value, never interpolated into SQL. Matter scope and
+     * result count are also bound parameters; callers cannot change the SQL structure.
+     */
+    suspend fun searchChunksFts(
+        ftsQuery: String,
+        matterId: String?,
+        limit: Int = 10
+    ): List<DocumentChunkEntity> {
+        require(ftsQuery.isNotBlank()) { "FTS5 search expression must not be blank." }
+        require(limit in 1..100) { "FTS5 search limit must be between 1 and 100." }
+        val query = SimpleSQLiteQuery(
+            """
+            SELECT dc.*
+            FROM document_chunks AS dc
+            JOIN document_chunks_fts AS fts ON dc.rowid = fts.rowid
+            WHERE document_chunks_fts MATCH ?
+              AND (? IS NULL OR dc.matterId = ?)
+            ORDER BY bm25(document_chunks_fts), dc.chunkIndex
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(ftsQuery, matterId, matterId, limit)
+        )
+        return searchChunksFtsRaw(query)
+    }
 }
 
 @Dao

@@ -2,7 +2,7 @@
 
 ## 1. Document Ingestion & FTS4 Indexing (known FTS5 specification gap)
 `DocumentIngestionService` supports SAF streaming imports and pasted text for `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.rtf`, `.csv`, `.html`, `.txt`, `.md`, and images. Bundled ML Kit Latin-script OCR is used for image imports and scanned PDF pages (PDF OCR is bounded to 100 pages per import); parser/OCR failures remain explicit and may require practitioner transcription. Format-specific extraction and OCR acceptance still require corpus testing.
-Chunks store `pageNumber`, `paragraphStart`, `paragraphEnd`, `headingPath`, `sha256Hash`, and `ocrDerived`, indexed into `document_chunks_fts` using Room `@Fts4`. The controlling product brief specifies SQLite FTS5; FTS4 is the current implementation and is a documented specification deviation pending a tested FTS5 migration or an explicitly approved compatibility decision.
+Chunks store `pageNumber`, `paragraphStart`, `paragraphEnd`, `headingPath`, `sha256Hash`, and `ocrDerived`. Production schema version 4 replaces the previous external-content FTS4 table with an FTS5 external-content index over the existing `document_chunks` rows, synchronized through insert/update/delete triggers. The Room 2 DAO binds FTS query, matter scope and result limit through `SimpleSQLiteQuery`; the FTS expression is never interpolated into SQL. New databases create the same FTS5 structure during Room's onCreate callback. The migration rebuilds only the search index from the original chunk table; it does not rewrite document originals or chunk records.
 
 ## PDF extraction safety boundary
 

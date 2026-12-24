@@ -15,7 +15,6 @@ import com.askdube.core.security.VaultDatabaseSecurity
         DocumentEntity::class,
         DocumentVersionEntity::class,
         DocumentChunkEntity::class,
-        DocumentChunkFtsEntity::class,
         ConversationEntity::class,
         ChatMessageEntity::class,
         ChronologyEventEntity::class,
@@ -37,7 +36,7 @@ import com.askdube.core.security.VaultDatabaseSecurity
         ExportArtifactEntity::class,
         PasskeyCredentialRefEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AskDubeDatabase : RoomDatabase() {
@@ -294,6 +293,85 @@ abstract class AskDubeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                createFts5SearchIndex(db, rebuildFromContentTable = true)
+            }
+        }
+
+        /**
+         * FTS5 uses the existing document_chunks table as its authoritative external content.
+         * The originals and chunk rows are never rewritten by this operation; only the search
+         * index and its synchronization triggers are replaced.
+         */
+        private fun createFts5SearchIndex(
+            db: SupportSQLiteDatabase,
+            rebuildFromContentTable: Boolean
+        ) {
+            val legacyTriggers = mutableListOf<String>()
+            db.query(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'document_chunks'"
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(0)
+                    if (name.startsWith("room_fts_content_sync_document_chunks_fts")) {
+                        legacyTriggers += name
+                    }
+                }
+            }
+            legacyTriggers.forEach { name ->
+                require(Regex("^[A-Za-z0-9_]+$").matches(name)) {
+                    "Unexpected legacy FTS trigger name; refusing to alter an unrecognised database object."
+                }
+                db.execSQL("DROP TRIGGER IF EXISTS `$name`")
+            }
+
+            db.execSQL("DROP TABLE IF EXISTS document_chunks_fts")
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE document_chunks_fts USING fts5(
+                    headingPath,
+                    content,
+                    content = 'document_chunks',
+                    content_rowid = 'rowid',
+                    tokenize = 'unicode61'
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER document_chunks_fts_ai
+                AFTER INSERT ON document_chunks BEGIN
+                    INSERT INTO document_chunks_fts(rowid, headingPath, content)
+                    VALUES (new.rowid, new.headingPath, new.content);
+                END
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER document_chunks_fts_ad
+                AFTER DELETE ON document_chunks BEGIN
+                    INSERT INTO document_chunks_fts(document_chunks_fts, rowid, headingPath, content)
+                    VALUES ('delete', old.rowid, old.headingPath, old.content);
+                END
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER document_chunks_fts_au
+                AFTER UPDATE ON document_chunks BEGIN
+                    INSERT INTO document_chunks_fts(document_chunks_fts, rowid, headingPath, content)
+                    VALUES ('delete', old.rowid, old.headingPath, old.content);
+                    INSERT INTO document_chunks_fts(rowid, headingPath, content)
+                    VALUES (new.rowid, new.headingPath, new.content);
+                END
+                """.trimIndent()
+            )
+            if (rebuildFromContentTable) {
+                db.execSQL("INSERT INTO document_chunks_fts(document_chunks_fts) VALUES ('rebuild')")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AskDubeDatabase? = null
 
@@ -307,7 +385,12 @@ abstract class AskDubeDatabase : RoomDatabase() {
                         VaultDatabaseSecurity.DATABASE_NAME
                     )
                         .openHelperFactory(security.openHelperFactory)
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                        .addCallback(object : RoomDatabase.Callback() {
+                            override fun onCreate(db: SupportSQLiteDatabase) {
+                                createFts5SearchIndex(db, rebuildFromContentTable = false)
+                            }
+                        })
                         .build()
 
                     try {
