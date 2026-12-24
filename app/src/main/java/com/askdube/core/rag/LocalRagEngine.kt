@@ -23,6 +23,13 @@ data class PromptInjectionCheckResult(
 )
 
 object CitationValidator {
+    internal fun canonicalBlockRange(chunk: DocumentChunkEntity): String =
+        if (chunk.paragraphStart == chunk.paragraphEnd) {
+            "extracted block ${chunk.paragraphStart}"
+        } else {
+            "extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd}"
+        }
+
     /**
      * Verifies candidate citations strictly against persisted DocumentChunkEntity records.
      * Any citation whose chunkId, documentId, hash prefix, or excerpt fails validation
@@ -42,10 +49,17 @@ object CitationValidator {
                 hashPrefix.matches(Regex("(?i)^[a-f0-9]{12,64}$")) &&
                 quote.length in 12..500 &&
                 chunk.documentId == candidate.documentId &&
+                chunk.documentTitle == candidate.documentTitle &&
+                candidate.pageNumber == chunk.pageNumber &&
+                candidate.paragraphRange == canonicalBlockRange(chunk) &&
                 chunk.sha256Hash.matches(Regex("(?i)^[a-f0-9]{64}$")) &&
                 chunk.sha256Hash.startsWith(hashPrefix, ignoreCase = true) &&
                 normalizedContent.contains(quote, ignoreCase = true)
-            candidate.copy(verifiedInLocalStore = isValid)
+            candidate.copy(
+                pageNumber = chunk?.pageNumber ?: 0,
+                paragraphRange = chunk?.let(::canonicalBlockRange) ?: "extracted block locator unavailable",
+                verifiedInLocalStore = isValid
+            )
         }
     }
 
@@ -63,10 +77,17 @@ object CitationValidator {
                 hashPrefix.matches(Regex("(?i)^[a-f0-9]{12,64}$")) &&
                 quote.length in 12..500 &&
                 chunk.documentId == candidate.documentId &&
+                chunk.documentTitle == candidate.documentTitle &&
+                candidate.pageNumber == chunk.pageNumber &&
+                candidate.paragraphRange == canonicalBlockRange(chunk) &&
                 chunk.sha256Hash.matches(Regex("(?i)^[a-f0-9]{64}$")) &&
                 chunk.sha256Hash.startsWith(hashPrefix, ignoreCase = true) &&
                 normalizedChunk.contains(quote, ignoreCase = true)
-            candidate.copy(verifiedInLocalStore = valid)
+            candidate.copy(
+                pageNumber = chunk?.pageNumber ?: 0,
+                paragraphRange = chunk?.let(::canonicalBlockRange) ?: "extracted block locator unavailable",
+                verifiedInLocalStore = valid
+            )
         }
     }
 }

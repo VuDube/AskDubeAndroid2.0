@@ -140,6 +140,90 @@ class DatabaseMigrationAndIsolationTest {
     }
 
     @Test
+    fun migration2To3_resetsSyntheticPageNumbersAndDowngradesLegacyCitationPinpoints() {
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(null)
+                .callback(object : SupportSQLiteOpenHelper.Callback(3) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE document_chunks (chunkId TEXT PRIMARY KEY NOT NULL, pageNumber INTEGER NOT NULL, content TEXT NOT NULL, sha256Hash TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE chat_messages (id TEXT PRIMARY KEY NOT NULL, isUser INTEGER NOT NULL, content TEXT NOT NULL, citationsJson TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE chronology_events (sourceLocator TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE evidence_items (sourceLocator TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE admissions_denials (sourceLocator TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE obligations (sourceRef TEXT NOT NULL)")
+                    }
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+
+        val sqlite = helper.writableDatabase
+        try {
+            val sourceText = "The original contractual source passage remains unchanged."
+            val sourceHash = "a".repeat(64)
+            sqlite.execSQL(
+                "INSERT INTO document_chunks (chunkId, pageNumber, content, sha256Hash) VALUES ('chunk-1', 4, ?, ?)",
+                arrayOf(sourceText, sourceHash)
+            )
+            val citations = org.json.JSONArray().put(
+                org.json.JSONObject()
+                    .put("chunkId", "chunk-1")
+                    .put("documentId", "doc-1")
+                    .put("documentTitle", "contract.docx")
+                    .put("pageNumber", 4)
+                    .put("paragraphRange", "paras 7-8")
+                    .put("quoteExcerpt", sourceText)
+                    .put("sha256Prefix", sourceHash.take(12))
+                    .put("ocrDerived", false)
+                    .put("verifiedInLocalStore", true)
+            )
+            sqlite.execSQL(
+                "INSERT INTO chat_messages (id, isUser, content, citationsJson) VALUES ('message-1', 0, 'Historical analysis', ?)",
+                arrayOf(citations.toString())
+            )
+            sqlite.execSQL("INSERT INTO chronology_events (sourceLocator) VALUES ('Page 4, paras 7-8')")
+            sqlite.execSQL("INSERT INTO evidence_items (sourceLocator) VALUES ('Page 4, paras 7-8')")
+            sqlite.execSQL("INSERT INTO admissions_denials (sourceLocator) VALUES ('Page 4, paras 7-8')")
+            sqlite.execSQL("INSERT INTO obligations (sourceRef) VALUES ('contract.docx (p.4)')")
+
+            AskDubeDatabase.MIGRATION_2_3.migrate(sqlite)
+
+            sqlite.query("SELECT pageNumber, content, sha256Hash FROM document_chunks WHERE chunkId='chunk-1'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
+                assertEquals(sourceText, cursor.getString(1))
+                assertEquals(sourceHash, cursor.getString(2))
+            }
+            sqlite.query("SELECT content, citationsJson FROM chat_messages WHERE id='message-1'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertTrue(cursor.getString(0).contains("must be rechecked against the original source"))
+                val migrated = org.json.JSONArray(cursor.getString(1)).getJSONObject(0)
+                assertEquals(0, migrated.getInt("pageNumber"))
+                assertEquals("extracted blocks 7-8", migrated.getString("paragraphRange"))
+                assertFalse(migrated.getBoolean("verifiedInLocalStore"))
+                assertEquals("chunk-1", migrated.getString("chunkId"))
+            }
+
+            listOf("chronology_events", "evidence_items", "admissions_denials").forEach { table ->
+                sqlite.query("SELECT sourceLocator FROM " + table).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertTrue(cursor.getString(0).contains("Historical page locator not validated"))
+                }
+            }
+            sqlite.query("SELECT sourceRef FROM obligations").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                val sourceRef = cursor.getString(0)
+                assertTrue(sourceRef.startsWith("contract.docx"))
+                assertFalse(sourceRef.contains("(p.4)"))
+                assertTrue(sourceRef.contains("page locator unavailable"))
+            }
+        } finally {
+            helper.close()
+        }
+    }
+
+    @Test
     fun skillRegistry_loadsAll17SkillsFromManifestAsset() {
         val pack = SkillRegistry.loadFromAssets(context)
         assertTrue(pack.loadedFromAssets)
