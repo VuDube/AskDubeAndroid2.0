@@ -7,6 +7,7 @@ import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.documents.DocumentIngestionService
+import com.askdube.core.documents.forEachBoundedZipEntry
 import com.askdube.core.documents.FormatSupportLevel
 import com.askdube.core.drafting.DraftQaAnalyzer
 import com.askdube.core.drafting.ExportFormat
@@ -14,6 +15,7 @@ import com.askdube.core.rag.PromptInjectionSanitizer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -99,6 +101,76 @@ class DocumentParsersAndExportTest {
         val legacyDoc = File(tempDir, "old.doc").apply { writeBytes(byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte())) }
         val legacyOut = ingestionService.extractFileForTest(legacyDoc, "doc", "application/msword")
         assertEquals(FormatSupportLevel.UNSUPPORTED_LEGACY_BINARY, legacyOut.supportLevel)
+    }
+
+    @Test
+    fun officeArchiveReader_rejectsTraversalOversizedEntriesAndExcessiveEntryCounts() {
+        val tempDir = File(context.cacheDir, "archive_security_tests").apply { mkdirs() }
+
+        val traversalArchive = File(tempDir, "traversal.docx")
+        ZipOutputStream(traversalArchive.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("../word/document.xml"))
+            zip.write("<document/>".toByteArray())
+            zip.closeEntry()
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            forEachBoundedZipEntry(traversalArchive) { _, stream -> stream.readBytes() }
+        }
+
+        val oversizedArchive = File(tempDir, "oversized.docx")
+        ZipOutputStream(oversizedArchive.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("word/document.xml"))
+            zip.write(ByteArray(256) { 'A'.code.toByte() })
+            zip.closeEntry()
+        }
+        assertThrows(IllegalStateException::class.java) {
+            forEachBoundedZipEntry(
+                file = oversizedArchive,
+                maxEntries = 4,
+                maxEntryBytes = 64L,
+                maxTotalUncompressedBytes = 128L
+            ) { _, stream -> stream.readBytes() }
+        }
+
+        val manyEntriesArchive = File(tempDir, "many-entries.docx")
+        ZipOutputStream(manyEntriesArchive.outputStream()).use { zip ->
+            repeat(2) { index ->
+                zip.putNextEntry(ZipEntry("word/part$index.xml"))
+                zip.write("<part/>".toByteArray())
+                zip.closeEntry()
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            forEachBoundedZipEntry(
+                file = manyEntriesArchive,
+                maxEntries = 1,
+                maxEntryBytes = 128L,
+                maxTotalUncompressedBytes = 256L
+            ) { _, stream -> stream.readBytes() }
+        }
+    }
+
+    @Test
+    fun docxParser_doesNotExpandDocumentTypeEntities() {
+        val tempDir = File(context.cacheDir, "doctype_security_tests").apply { mkdirs() }
+        val file = File(tempDir, "doctype.docx")
+        val maliciousXml = """<?xml version="1.0"?>
+            <!DOCTYPE document [<!ENTITY disclosure "SHOULD_NOT_BE_EXPANDED">]>
+            <w:document><w:body><w:p><w:r><w:t>&disclosure;</w:t></w:r></w:p></w:body></w:document>
+        """.trimIndent()
+        ZipOutputStream(file.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("word/document.xml"))
+            zip.write(maliciousXml.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+
+        val outcome = ingestionService.extractFileForTest(
+            file,
+            "docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        assertFalse(outcome.text.contains("SHOULD_NOT_BE_EXPANDED"))
+        assertTrue(outcome.warning != null)
     }
 
     @Test
