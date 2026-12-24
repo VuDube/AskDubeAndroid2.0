@@ -5,6 +5,7 @@ import android.util.Log
 import com.askdube.core.ai.LocalInferenceManager
 import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.datastore.UserPreferencesRepository
+import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.documents.DocumentIngestionService
 import com.askdube.core.documents.EncryptedDocumentStorage
 import com.askdube.core.forensics.ForensicAuditEngine
@@ -95,7 +96,10 @@ class AskDubeApplication : Application() {
                 )
                 ragEngine = LocalRagEngine(openedDatabase.documentDao())
                 inferenceManager = LocalInferenceManager(this@AskDubeApplication, ragEngine)
-                researchService = LegalResearchService(openedDatabase.draftingAndResearchDao())
+                researchService = LegalResearchService(
+                    openedDatabase.draftingAndResearchDao(),
+                    NetworkAccessPolicy(preferencesRepository)
+                )
                 forensicAuditEngine = ForensicAuditEngine(
                     documentDao = openedDatabase.documentDao(),
                     matterDao = openedDatabase.matterDao(),

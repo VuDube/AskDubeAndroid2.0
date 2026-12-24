@@ -21,6 +21,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.askdube.MainActivity
+import com.askdube.core.datastore.NetworkAccessPolicy
+import com.askdube.core.datastore.UserPreferencesRepository
 import java.util.concurrent.TimeUnit
 
 class AppUpdateCheckWorker(
@@ -31,6 +33,11 @@ class AppUpdateCheckWorker(
     override suspend fun doWork(): Result {
         val manifestUrl = com.askdube.BuildConfig.UPDATE_MANIFEST_URL
         if (manifestUrl.isBlank()) return Result.success()
+        // Read the persisted policy at execution time; WorkManager constraints alone are not consent.
+        val networkAllowed = runCatching {
+            NetworkAccessPolicy(UserPreferencesRepository(applicationContext)).isNetworkAllowed()
+        }.getOrDefault(false)
+        if (!networkAllowed) return Result.success()
 
         val updateCheck = runCatching {
             AppUpdateManager(applicationContext, manifestUrl).checkForUpdate()

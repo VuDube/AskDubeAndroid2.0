@@ -7,6 +7,7 @@ import com.askdube.core.database.MatterEntity
 import com.askdube.core.drafting.DraftQaAnalyzer
 import com.askdube.core.drafting.LegalTemplateCatalog
 import com.askdube.core.research.LegalResearchService
+import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.security.KeystoreCryptoManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +23,12 @@ class AskDubeCoreUnitTest {
             DraftingAndResearchDao::class.java.classLoader,
             arrayOf(DraftingAndResearchDao::class.java)
         ) { _, _, _ -> null } as DraftingAndResearchDao
+
+    @Test
+    fun offlineOnlyNetworkPolicy_failsClosedWhenEnabled() {
+        assertFalse(NetworkAccessPolicy.allowsNetwork(offlineOnlyMode = true))
+        assertTrue(NetworkAccessPolicy.allowsNetwork(offlineOnlyMode = false))
+    }
 
     @Test
     fun researchQueryDeidentification_redactsSouthAfricanPii() {

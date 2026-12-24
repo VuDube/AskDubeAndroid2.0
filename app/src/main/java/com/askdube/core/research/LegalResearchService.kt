@@ -7,6 +7,7 @@ import com.askdube.core.database.DraftingAndResearchDao
 import com.askdube.core.database.ForensicDao
 import com.askdube.core.database.LegalAuthorityEntity
 import com.askdube.core.database.ResearchRecordEntity
+import com.askdube.core.datastore.NetworkAccessPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -94,7 +95,8 @@ interface LegalResearchProvider {
 }
 
 class ResearchGatewayProvider(
-    private val gatewayBaseUrl: String
+    private val gatewayBaseUrl: String,
+    private val networkAccessPolicy: NetworkAccessPolicy? = null
 ) : LegalResearchProvider {
     override val providerId: String = "cloudflare_research_gateway"
     override val displayName: String = "AskDube Research Gateway"
@@ -109,6 +111,13 @@ class ResearchGatewayProvider(
         dateScope: String,
         matterId: String?
     ): ResearchSearchResponse = withContext(Dispatchers.IO) {
+        if (networkAccessPolicy?.isNetworkAllowed() != true) {
+            return@withContext ResearchSearchResponse(
+                records = emptyList(),
+                providerUsed = displayName,
+                warning = "Network access is disabled or the network policy is unavailable. No gateway request was sent."
+            )
+        }
         val normalizedBase = gatewayBaseUrl.trim().trimEnd('/')
         if (!normalizedBase.startsWith("https://")) {
             return@withContext ResearchSearchResponse(
@@ -184,6 +193,9 @@ class ResearchGatewayProvider(
     }
 
     suspend fun fetchDocument(url: String): Result<GatewayFetchResponse> = withContext(Dispatchers.IO) {
+        if (networkAccessPolicy?.isNetworkAllowed() != true) {
+            return@withContext Result.failure(IllegalStateException("Network access is disabled or the network policy is unavailable."))
+        }
         val normalizedBase = gatewayBaseUrl.trim().trimEnd('/')
         if (!normalizedBase.startsWith("https://")) {
             return@withContext Result.failure(IllegalStateException("Research Gateway HTTPS URL is not configured."))
@@ -210,7 +222,10 @@ class ResearchGatewayProvider(
     }
 }
 
-class LegalResearchService(private val dao: DraftingAndResearchDao) {
+class LegalResearchService(
+    private val dao: DraftingAndResearchDao,
+    private val networkAccessPolicy: NetworkAccessPolicy? = null
+) {
 
     fun inspectAndDeidentifyQuery(rawQuery: String): PrivacyAuditReport {
         var sanitized = rawQuery.trim()
@@ -275,8 +290,10 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
             now = now
         )
 
-        if (!onlineEnabled || !networkAvailable) {
-            val reason = if (!onlineEnabled) {
+        if (!onlineEnabled || !networkAvailable || networkAccessPolicy?.isNetworkAllowed() != true) {
+            val reason = if (networkAccessPolicy?.isNetworkAllowed() != true) {
+                "Offline-only mode is enabled or network policy is unavailable. No network request was sent."
+            } else if (!onlineEnabled) {
                 "Online research is disabled in Settings. Showing official South African primary source query portals saved locally (no network request sent)."
             } else {
                 "Device is offline. Generated de-identified official source reference entries locally without transmitting a network request."
@@ -294,7 +311,7 @@ class LegalResearchService(private val dao: DraftingAndResearchDao) {
 
         // 1. Try Cloudflare Research Gateway if configured
         if (gatewayUrl.trim().startsWith("https://")) {
-            val gwResponse = ResearchGatewayProvider(gatewayUrl).search(
+            val gwResponse = ResearchGatewayProvider(gatewayUrl, networkAccessPolicy).search(
                 originalQuery = query,
                 deidentifiedQuery = deidentifiedQuery,
                 jurisdiction = jurisdiction,
