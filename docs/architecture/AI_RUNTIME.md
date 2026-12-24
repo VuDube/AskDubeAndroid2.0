@@ -152,6 +152,18 @@ Measure:
 
 The app shell must remain usable while the model is absent, downloading, initialising or unavailable. The model must not delay the initial Compose shell.
 
+## 7.1 Model download integrity hardening
+
+The model-download scaffold validates HTTP resume responses rather than blindly appending bytes:
+
+- HTTP 200 restarts from byte zero if a server ignores Range; Content-Length must match the pinned size when supplied.
+- HTTP 206 is accepted only for a requested non-zero offset and only when Content-Range begins at the exact partial-file length, ends at the pinned final byte, declares the pinned total size and agrees with Content-Length when supplied.
+- Unsolicited partial responses, offset mismatches, truncated ranges, oversized data and total-size mismatches are rejected.
+- Network permission is re-read at bounded 1 MiB transfer intervals and before checksum verification.
+- The completed transfer must match the exact pinned size and SHA-256 before installation. A failed install rename is surfaced instead of ignored.
+
+This hardens the future artifact path; it does not approve a model bundle or enable downloads. The model descriptor remains unvalidated and the native inference adapter remains disabled.
+
 ## 8. Release gate
 
 Cactus/Qwen3 remains **BLOCKED** until all of the following are true:

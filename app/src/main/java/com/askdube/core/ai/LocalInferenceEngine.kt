@@ -94,6 +94,60 @@ object CactusNativeBridge {
     }
 }
 
+internal data class ModelDownloadResponsePlan(
+    val appendToPartialFile: Boolean,
+    val startingBytes: Long,
+    val responseBytes: Long,
+    val totalBytes: Long
+)
+
+internal fun validateModelDownloadResponse(
+    statusCode: Int,
+    existingBytes: Long,
+    contentRange: String?,
+    contentLength: Long,
+    expectedTotalBytes: Long
+): ModelDownloadResponsePlan {
+    require(expectedTotalBytes > 0L) { "Pinned model size must be positive." }
+    require(existingBytes in 0L..expectedTotalBytes) { "Partial model size is outside the pinned artifact size." }
+
+    return when (statusCode) {
+        HttpURLConnection.HTTP_OK -> {
+            require(contentLength < 0L || contentLength == expectedTotalBytes) {
+                "Full model response length does not match the pinned artifact size."
+            }
+            ModelDownloadResponsePlan(false, 0L, expectedTotalBytes, expectedTotalBytes)
+        }
+        HttpURLConnection.HTTP_PARTIAL -> {
+            require(existingBytes > 0L) { "Unexpected partial response without a requested resume offset." }
+            val match = Regex("^bytes (\\d+)-(\\d+)/(\\d+)$").matchEntire(contentRange.orEmpty())
+                ?: error("Resumed model response has a missing or invalid Content-Range.")
+            val start = match.groupValues[1].toLong()
+            val end = match.groupValues[2].toLong()
+            val total = match.groupValues[3].toLong()
+            require(start == existingBytes) { "Resumed model response starts at the wrong byte offset." }
+            require(total == expectedTotalBytes) { "Resumed model response total differs from the pinned artifact size." }
+            require(end == expectedTotalBytes - 1L && end >= start) {
+                "Resumed model response does not cover the exact remaining artifact range."
+            }
+            val responseBytes = end - start + 1L
+            require(contentLength < 0L || contentLength == responseBytes) {
+                "Resumed model response length disagrees with Content-Range."
+            }
+            ModelDownloadResponsePlan(true, existingBytes, responseBytes, total)
+        }
+        else -> error("Model server returned unsupported HTTP status $statusCode.")
+    }
+}
+
+internal const val MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES = 1024L * 1024L
+
+internal fun shouldRecheckModelDownloadNetworkPolicy(
+    downloadedBytes: Long,
+    lastCheckedBytes: Long
+): Boolean = downloadedBytes < lastCheckedBytes ||
+    downloadedBytes - lastCheckedBytes >= MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES
+
 class LocalInferenceManager(
     private val context: Context,
     private val ragEngine: LocalRagEngine,
@@ -222,47 +276,74 @@ class LocalInferenceManager(
                     }
                 }
                 val code = conn.responseCode
-                if (code !in setOf(200, 206)) {
+                val plan = try {
+                    validateModelDownloadResponse(
+                        statusCode = code,
+                        existingBytes = existingBytes,
+                        contentRange = conn.getHeaderField("Content-Range"),
+                        contentLength = conn.contentLengthLong,
+                        expectedTotalBytes = descriptor.approxSizeBytes
+                    )
+                } catch (failure: Throwable) {
                     conn.disconnect()
-                    error("Download server returned HTTP $code.")
+                    throw failure
                 }
 
-                val append = (code == 206 && existingBytes > 0L)
-                val total = (conn.contentLengthLong.takeIf { it > 0 }?.plus(if (append) existingBytes else 0L))
-                    ?: descriptor.approxSizeBytes
-
-                var downloaded = if (append) existingBytes else 0L
-                conn.inputStream.use { input ->
-                    FileOutputStream(partFile, append).use { output ->
-                        val buf = ByteArray(32 * 1024)
-                        var read: Int
-                        while (input.read(buf).also { read = it } != -1) {
-                            if (downloadPausedFlag) {
-                                conn.disconnect()
+                // A server that ignores Range responds with 200; restart from byte zero.
+                var downloaded = plan.startingBytes
+                var transferred = 0L
+                var lastPolicyCheckBytes = downloaded
+                try {
+                    conn.inputStream.use { input ->
+                        FileOutputStream(partFile, plan.appendToPartialFile).use { output ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read < 0) break
+                                if (downloadPausedFlag) {
+                                    output.fd.sync()
+                                    _status.value = _status.value.copy(
+                                        lifecycleState = ModelLifecycleState.DOWNLOAD_PAUSED,
+                                        downloadedBytes = downloaded,
+                                        totalDownloadBytes = plan.totalBytes,
+                                        downloadProgress = downloaded.toFloat() / plan.totalBytes,
+                                        statusDetail = "Paused at ${DateTimeUtils.formatBytes(downloaded)}.",
+                                        lastUpdatedAt = DateTimeUtils.nowMillis()
+                                    )
+                                    return@runCatching
+                                }
+                                require(downloaded + read <= plan.totalBytes) {
+                                    "Model server sent more bytes than the pinned artifact size."
+                                }
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                transferred += read
+                                if (shouldRecheckModelDownloadNetworkPolicy(downloaded, lastPolicyCheckBytes)) {
+                                    requireNetworkAccess()
+                                    lastPolicyCheckBytes = downloaded
+                                }
                                 _status.value = _status.value.copy(
-                                    lifecycleState = ModelLifecycleState.DOWNLOAD_PAUSED,
+                                    lifecycleState = ModelLifecycleState.DOWNLOADING,
                                     downloadedBytes = downloaded,
-                                    totalDownloadBytes = total,
-                                    downloadProgress = if (total > 0) downloaded.toFloat() / total else 0f,
-                                    statusDetail = "Paused at ${DateTimeUtils.formatBytes(downloaded)}.",
+                                    totalDownloadBytes = plan.totalBytes,
+                                    downloadProgress = (downloaded.toFloat() / plan.totalBytes).coerceIn(0f, 1f),
+                                    statusDetail = "Downloading ${DateTimeUtils.formatBytes(downloaded)} / ${DateTimeUtils.formatBytes(plan.totalBytes)}",
                                     lastUpdatedAt = DateTimeUtils.nowMillis()
                                 )
-                                return@runCatching
                             }
-                            output.write(buf, 0, read)
-                            downloaded += read
-                            _status.value = _status.value.copy(
-                                lifecycleState = ModelLifecycleState.DOWNLOADING,
-                                downloadedBytes = downloaded,
-                                totalDownloadBytes = total,
-                                downloadProgress = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f,
-                                statusDetail = "Downloading ${DateTimeUtils.formatBytes(downloaded)} / ${DateTimeUtils.formatBytes(total)}",
-                                lastUpdatedAt = DateTimeUtils.nowMillis()
-                            )
+                            output.fd.sync()
                         }
                     }
+                    require(transferred == plan.responseBytes) {
+                        "Model download ended before the exact response range was received."
+                    }
+                    require(downloaded == plan.totalBytes) {
+                        "Downloaded model size does not match the pinned artifact size."
+                    }
+                    requireNetworkAccess()
+                } finally {
+                    conn.disconnect()
                 }
-                conn.disconnect()
 
                 _status.value = _status.value.copy(
                     lifecycleState = ModelLifecycleState.VERIFYING,
@@ -274,7 +355,9 @@ class LocalInferenceManager(
                     partFile.delete()
                     error("Model checksum verification failed!")
                 }
-                partFile.renameTo(finalFile)
+                check(partFile.renameTo(finalFile)) {
+                    "Verified model could not be installed; the existing model was left untouched."
+                }
                 refreshStatus()
             }.onFailure { err ->
                 _status.value = _status.value.copy(

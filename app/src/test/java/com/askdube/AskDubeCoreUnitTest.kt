@@ -14,6 +14,9 @@ import com.askdube.core.storage.OAuthDriveConfig
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
 import com.askdube.core.update.AppUpdateManager
+import com.askdube.core.ai.validateModelDownloadResponse
+import com.askdube.core.ai.shouldRecheckModelDownloadNetworkPolicy
+import com.askdube.core.ai.MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES
 import com.askdube.core.storage.isValidS3ObjectKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +48,51 @@ class AskDubeCoreUnitTest {
         assertTrue(AppUpdateManager.shouldRecheckNetworkPolicy(interval, 0L))
         assertTrue(AppUpdateManager.shouldRecheckNetworkPolicy(interval * 2L, interval))
         assertTrue(AppUpdateManager.shouldRecheckNetworkPolicy(0L, interval))
+    }
+
+    @Test
+    fun modelDownloadResponse_acceptsFullResponseAndRestartsWhenRangeIsIgnored() {
+        val plan = validateModelDownloadResponse(200, 40L, null, 100L, 100L)
+        assertFalse(plan.appendToPartialFile)
+        assertEquals(0L, plan.startingBytes)
+        assertEquals(100L, plan.totalBytes)
+    }
+
+    @Test
+    fun modelDownloadResponse_acceptsOnlyExactResumeRange() {
+        val plan = validateModelDownloadResponse(206, 40L, "bytes 40-99/100", 60L, 100L)
+        assertTrue(plan.appendToPartialFile)
+        assertEquals(40L, plan.startingBytes)
+        assertEquals(60L, plan.responseBytes)
+        assertEquals(100L, plan.totalBytes)
+    }
+
+    @Test
+    fun modelDownloadResponse_rejectsMismatchedOrUnsolicitedPartialRanges() {
+        val invalid = listOf(
+            Triple(0L, "bytes 0-99/100", 100L),
+            Triple(40L, "bytes 39-99/100", 61L),
+            Triple(40L, "bytes 40-98/100", 59L),
+            Triple(40L, "bytes 40-99/101", 60L),
+            Triple(40L, "bytes 40-99/100", 59L)
+        )
+        invalid.forEach { (existing, range, length) ->
+            assertTrue(
+                runCatching {
+                    validateModelDownloadResponse(206, existing, range, length, 100L)
+                }.isFailure
+            )
+        }
+    }
+
+    @Test
+    fun modelDownloadNetworkPolicy_isRecheckedAtBoundedIntervals() {
+        val interval = MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES
+        assertFalse(shouldRecheckModelDownloadNetworkPolicy(0L, 0L))
+        assertFalse(shouldRecheckModelDownloadNetworkPolicy(interval - 1L, 0L))
+        assertTrue(shouldRecheckModelDownloadNetworkPolicy(interval, 0L))
+        assertTrue(shouldRecheckModelDownloadNetworkPolicy(interval * 2L, interval))
+        assertTrue(shouldRecheckModelDownloadNetworkPolicy(0L, interval))
     }
 
     @Test
