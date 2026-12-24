@@ -78,6 +78,9 @@ class AppUpdateManager(
             "AskDube update manifest must use HTTPS."
         }
 
+        check(networkAccessPolicy?.isNetworkAllowed() == true) {
+            "Network access was disabled before the update manifest request."
+        }
         val connection = (URL(manifestUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
@@ -247,6 +250,9 @@ class AppUpdateManager(
                     downloadUri.path == "/v1/updates/apk"
             ) { "APK download URL is outside the configured update gateway." }
 
+            check(networkAccessPolicy?.isNetworkAllowed() == true) {
+                "Network access was disabled before the APK download request."
+            }
             val connection = (URL(update.downloadUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS

@@ -1335,6 +1335,10 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun verifyS3Connection(provider: CloudProviderEntity) {
         viewModelScope.launch {
+            if (!networkAccessPolicy.isNetworkAllowed()) {
+                emitMessage("Cloud provider verification is blocked while Offline-only mode is enabled.")
+                return@launch
+            }
             if (provider.encryptedConfigJson.isBlank()) {
                 emitMessage("Configure endpoint, bucket, and credentials first.")
                 return@launch
@@ -1410,6 +1414,10 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun startModelDownload() {
         viewModelScope.launch {
+            if (!networkAccessPolicy.isNetworkAllowed()) {
+                emitMessage("Model download is blocked while Offline-only mode is enabled.")
+                return@launch
+            }
             val res = app.inferenceManager.downloadModel()
             res.onFailure { emitMessage(it.message ?: "Model download stopped.") }
         }
