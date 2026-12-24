@@ -9,6 +9,7 @@ import com.askdube.core.database.MatterEntity
 import com.askdube.core.documents.DocumentIngestionService
 import com.askdube.core.documents.forEachBoundedZipEntry
 import com.askdube.core.documents.FormatSupportLevel
+import com.askdube.core.documents.pdfOcrSupportLevel
 import com.askdube.core.drafting.DraftQaAnalyzer
 import com.askdube.core.drafting.ExportFormat
 import com.askdube.core.rag.PromptInjectionSanitizer
@@ -190,6 +191,17 @@ class DocumentParsersAndExportTest {
         assertEquals(FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED, outcome.supportLevel)
         assertTrue(outcome.warning.orEmpty().contains("page-aware PDF parser") ||
             outcome.warning.orEmpty().contains("could not be opened"))
+    }
+
+    @Test
+    fun pdfOcrSupportLevel_marksPageCeilingAndUnreadablePagesAsPartial() {
+        assertEquals(FormatSupportLevel.FULL_TEXT, pdfOcrSupportLevel(4, 4, 0))
+        assertEquals(FormatSupportLevel.PARTIAL_TEXT, pdfOcrSupportLevel(140, 100, 0))
+        assertEquals(FormatSupportLevel.PARTIAL_TEXT, pdfOcrSupportLevel(4, 4, 1))
+        assertEquals(FormatSupportLevel.PARTIAL_TEXT, pdfOcrSupportLevel(4, 3, 0))
+        assertThrows(IllegalArgumentException::class.java) {
+            pdfOcrSupportLevel(4, 5, 0)
+        }
     }
 
     @Test

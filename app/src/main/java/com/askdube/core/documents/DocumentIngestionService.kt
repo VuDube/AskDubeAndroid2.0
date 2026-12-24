@@ -235,9 +235,23 @@ class MlKitOfflineOcrEngine : OcrEngine {
 
 enum class FormatSupportLevel {
     FULL_TEXT,
+    PARTIAL_TEXT,
     STRUCTURE_AND_TEXT,
     METADATA_ONLY_OCR_REQUIRED,
     UNSUPPORTED_LEGACY_BINARY
+}
+
+internal fun pdfOcrSupportLevel(
+    totalPages: Int,
+    processedPages: Int,
+    pagesWithoutReadableText: Int
+): FormatSupportLevel {
+    require(totalPages >= 0 && processedPages in 0..totalPages && pagesWithoutReadableText in 0..processedPages)
+    return if (processedPages < totalPages || pagesWithoutReadableText > 0) {
+        FormatSupportLevel.PARTIAL_TEXT
+    } else {
+        FormatSupportLevel.FULL_TEXT
+    }
 }
 
 class DocumentIngestionService(
@@ -291,7 +305,10 @@ class DocumentIngestionService(
                 val state = when {
                     extraction.supportLevel == FormatSupportLevel.UNSUPPORTED_LEGACY_BINARY ->
                         DocumentState.FAILED.name
-                    extraction.supportLevel == FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED ||
+                    extraction.supportLevel in setOf(
+                        FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED,
+                        FormatSupportLevel.PARTIAL_TEXT
+                    ) ||
                         (extraction.warning != null && extraction.text.isBlank() && (ext == "pdf" || isImageExt(ext))) ->
                         DocumentState.OCR_REQUIRED.name
                     extraction.warning != null && extraction.text.isBlank() ->
@@ -705,6 +722,7 @@ class DocumentIngestionService(
         return runCatching {
             val pageTexts = mutableListOf<String>()
             var processedPages = 0
+            val pagesWithoutReadableText = mutableListOf<Int>()
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
                     val pageLimit = minOf(renderer.pageCount, 100)
@@ -720,6 +738,8 @@ class DocumentIngestionService(
                                 val result = ocrEngine.recogniseBitmap(bitmap).getOrThrow()
                                 if (result.text.isNotBlank()) {
                                     pageTexts += "[Page ${pageIndex + 1}]\n${result.text.trim()}"
+                                } else {
+                                    pagesWithoutReadableText += pageIndex + 1
                                 }
                             } finally {
                                 bitmap.recycle()
@@ -745,9 +765,23 @@ class DocumentIngestionService(
                     text = text,
                     parserName = "Android PdfRenderer + ${ocrEngine.engineName}",
                     pageCount = initial.pageCount,
-                    warning = "OCR-derived text from $processedPages page(s). Verify every extracted passage against the original PDF.",
+                    warning = buildString {
+                        append("OCR-derived text from $processedPages page(s). Verify every extracted passage against the original PDF.")
+                        if (pagesWithoutReadableText.isNotEmpty()) {
+                            append(" No readable text was detected on page(s): ")
+                            append(pagesWithoutReadableText.joinToString(", "))
+                            append(". Review those original pages manually.")
+                        }
+                        if (rendererPageCount(file) > processedPages) {
+                            append(" Only the first $processedPages pages were processed; remaining pages require separate review.")
+                        }
+                    },
                     ocrDerived = true,
-                    supportLevel = FormatSupportLevel.FULL_TEXT
+                    supportLevel = pdfOcrSupportLevel(
+                        totalPages = initial.pageCount,
+                        processedPages = processedPages,
+                        pagesWithoutReadableText = pagesWithoutReadableText.size
+                    )
                 )
             }
         }.getOrElse { error ->
@@ -757,6 +791,11 @@ class DocumentIngestionService(
             )
         }
     }
+
+    private fun rendererPageCount(file: File): Int =
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { it.pageCount }
+        }
 
     private fun isImageExt(ext: String): Boolean = ext in setOf("jpg", "jpeg", "png", "webp", "bmp")
 
