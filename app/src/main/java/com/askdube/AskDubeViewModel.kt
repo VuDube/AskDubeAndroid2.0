@@ -1357,7 +1357,8 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
                     bucket = obj["bucket"]?.jsonPrimitive?.content.orEmpty(),
                     accessKeyId = obj["accessKey"]?.jsonPrimitive?.content.orEmpty(),
                     secretAccessKey = obj["secretKey"]?.jsonPrimitive?.content.orEmpty()
-                )
+                ),
+                networkAccessPolicy = networkAccessPolicy
             )
             val res = s3.verifyConnection()
             res.onSuccess { msg ->
