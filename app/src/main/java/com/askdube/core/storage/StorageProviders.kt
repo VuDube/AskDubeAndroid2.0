@@ -192,6 +192,10 @@ object SafStorageProvider {
  * implementing AWS Signature Version 4 and client-side AKD1 envelope AES-256-GCM encryption
  * prior to HTTPS upload, using opaque object keys without client/matter plaintext leakage.
  */
+/** Accept only opaque object keys minted by AskDube; reject traversal and URL syntax. */
+internal fun isValidS3ObjectKey(objectKey: String): Boolean =
+    objectKey.matches(Regex("^askdube/(?:unassigned|[a-f0-9]{12})/[0-9a-fA-F-]{36}\\.akd1$")) &&
+        !objectKey.contains("..")
 class S3CompatibleStorageProvider(
     private val config: S3ProviderConfig,
     private val networkAccessPolicy: NetworkAccessPolicy? = null
@@ -313,7 +317,8 @@ class S3CompatibleStorageProvider(
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
             requireNetworkAccess()
-            val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}/${objectKey.trimStart('/')}"
+            require(isValidS3ObjectKey(objectKey)) { "Invalid AskDube encrypted object key." }
+            val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}/$objectKey"
             val headers = signAwsV4("GET", urlStr, sha256Hex(ByteArray(0)))
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -332,7 +337,8 @@ class S3CompatibleStorageProvider(
     override suspend fun deleteRemoteObject(objectKey: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             requireNetworkAccess()
-            val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}/${objectKey.trimStart('/')}"
+            require(isValidS3ObjectKey(objectKey)) { "Invalid AskDube encrypted object key." }
+            val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}/$objectKey"
             val headers = signAwsV4("DELETE", urlStr, sha256Hex(ByteArray(0)))
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "DELETE"

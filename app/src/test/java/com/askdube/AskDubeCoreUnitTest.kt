@@ -13,6 +13,7 @@ import com.askdube.core.storage.OAuthCloudDriveAdapter
 import com.askdube.core.storage.OAuthDriveConfig
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
+import com.askdube.core.storage.isValidS3ObjectKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -53,6 +54,15 @@ class AskDubeCoreUnitTest {
         assertTrue(result.exceptionOrNull()?.message?.contains("Remote cloud storage is blocked") == true)
     }
 
+    @Test
+    fun s3ObjectKeyValidation_acceptsOnlyAskDubeOpaqueKeys() {
+        assertTrue(isValidS3ObjectKey("askdube/012345abcdef/123e4567-e89b-12d3-a456-426614174000.akd1"))
+        assertTrue(isValidS3ObjectKey("askdube/unassigned/123e4567-e89b-12d3-a456-426614174000.akd1"))
+        assertFalse(isValidS3ObjectKey("../secrets"))
+        assertFalse(isValidS3ObjectKey("askdube/../../secrets.akd1"))
+        assertFalse(isValidS3ObjectKey("https://attacker.invalid/object.akd1"))
+        assertFalse(isValidS3ObjectKey("askdube/012345abcdef/object.akd1?delete=true"))
+    }
     @Test
     fun oauthProvider_deniesRemoteOperationsWhenNetworkPolicyIsNotInjected() = runBlocking {
         val provider = OAuthCloudDriveAdapter(
