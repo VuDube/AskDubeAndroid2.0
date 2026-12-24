@@ -373,7 +373,7 @@ class DocumentParsersAndExportTest {
         assertEquals(64, pptx.sha256Hash.length)
         assertPackageXmlAndRelationships(pptxParts)
 
-        val multiSlideBody = (1..45).joinToString("\\n") { "Evidence paragraph $it: verified source excerpt and review note." }
+        val multiSlideBody = (1..45).joinToString("\n") { "Evidence paragraph $it: verified source excerpt and review note." }
         val multiSlide = unzip(DraftQaAnalyzer.renderExportBytes("Forensic Report", multiSlideBody, ExportFormat.PPTX).bytes)
         assertTrue("Long presentation must paginate into more than one slide.", multiSlide.containsKey("ppt/slides/slide2.xml"))
         assertPackageXmlAndRelationships(multiSlide)

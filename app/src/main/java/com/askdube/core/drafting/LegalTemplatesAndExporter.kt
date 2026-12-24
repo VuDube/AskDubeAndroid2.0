@@ -562,7 +562,7 @@ object DraftQaAnalyzer {
                 ch == '"' -> append("&quot;")
                 ch == '\'' -> append("&apos;")
                 ch == '\t' || ch == '\n' || ch == '\r' -> append(ch)
-                ch.code in 0x20..0xD7FF || ch.code in 0xE000..0xFFFD -> append(ch)
+                ch.code in 0x20..0xD7FF || ch.code in 0xE000..0xFFFD || ch.isHighSurrogate() || ch.isLowSurrogate() -> append(ch)
                 else -> Unit
             }
         }
