@@ -772,7 +772,7 @@ class DocumentIngestionService(
                             append(pagesWithoutReadableText.joinToString(", "))
                             append(". Review those original pages manually.")
                         }
-                        if (rendererPageCount(file) > processedPages) {
+                        if (initial.pageCount > processedPages) {
                             append(" Only the first $processedPages pages were processed; remaining pages require separate review.")
                         }
                     },
@@ -791,11 +791,6 @@ class DocumentIngestionService(
             )
         }
     }
-
-    private fun rendererPageCount(file: File): Int =
-        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-            PdfRenderer(pfd).use { it.pageCount }
-        }
 
     private fun isImageExt(ext: String): Boolean = ext in setOf("jpg", "jpeg", "png", "webp", "bmp")
 
