@@ -1169,28 +1169,17 @@ class DocumentIngestionService(
             )
         }
 
-        val rawSample = file.inputStream().use { input ->
-            val buf = ByteArray(minOf(file.length(), 262_144L).toInt())
-            val read = input.read(buf)
-            if (read > 0) String(buf, 0, read, Charsets.ISO_8859_1) else ""
-        }
-        val extractedLiterals = Regex("\\(([^()]{3,180})\\)\\s*Tj")
-            .findAll(rawSample)
-            .map { it.groupValues[1].replace("\\(", "(").replace("\\)", ")") }
-            .joinToString(" ")
-            .trim()
-
-        val needsOcr = extractedLiterals.length < 40
-        val warning = if (needsOcr) {
-            "PDF has $pageCount page(s). Compressed/scanned PDF streams require on-device OCR (${ocrEngine.engineName}) or manual transcription."
-        } else null
-
+        // PdfRenderer renders pages but does not expose the PDF text layer or reliable
+        // text-to-page mappings. Scanning raw PDF bytes for Tj literals is not a parser:
+        // compressed streams, font encodings and object ordering make it incomplete and
+        // can produce misleading page provenance. Fail closed and use the offline OCR
+        // path, which records the actual rendered page index for every extracted passage.
         return ExtractionOutcome(
-            text = extractedLiterals,
-            parserName = "Android PdfRenderer + Stream Inspector",
+            text = "",
+            parserName = "Android PdfRenderer page inspector",
             pageCount = pageCount,
-            warning = warning,
-            supportLevel = if (needsOcr) FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED else FormatSupportLevel.FULL_TEXT
+            warning = "PDF text layer has not been parsed with a page-aware PDF parser. On-device OCR (${ocrEngine.engineName}) or manual transcription is required; no page citation is inferred from raw PDF bytes.",
+            supportLevel = FormatSupportLevel.METADATA_ONLY_OCR_REQUIRED
         )
     }
 
