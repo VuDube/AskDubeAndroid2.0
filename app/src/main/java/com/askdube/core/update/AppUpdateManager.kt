@@ -256,8 +256,6 @@ class AppUpdateManager(
             }
             val safeVersion = update.versionName.replace(Regex("[^A-Za-z0-9._+-]"), "_")
             val apkFile = File(directory, "AskDube-$safeVersion.apk")
-            val temporaryApkFile = File.createTempFile("AskDube-$safeVersion-", ".apk.part", directory)
-
             val manifestUri = validateUpdateManifestEndpoint(manifestUrl)
             validateUpdateDownloadEndpoint(update.downloadUrl, manifestUri)
 
@@ -271,6 +269,7 @@ class AppUpdateManager(
                 instanceFollowRedirects = false
                 setRequestProperty("Accept", APK_MIME)
             }
+            val temporaryApkFile = File.createTempFile("AskDube-$safeVersion-", ".apk.part", directory)
 
             try {
                 check(connection.responseCode == HttpURLConnection.HTTP_OK) {
