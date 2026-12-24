@@ -54,6 +54,12 @@ class AppUpdateManager(
         const val ACTION_UPDATE_LATER = "com.aistudio.askdube.legalza.action.UPDATE_LATER"
         const val EXTRA_VERSION_CODE = "askdube_update_version_code"
 
+        internal const val NETWORK_POLICY_RECHECK_INTERVAL_BYTES = 1024L * 1024L
+
+        internal fun shouldRecheckNetworkPolicy(downloadedBytes: Long, lastCheckedBytes: Long): Boolean =
+            downloadedBytes < lastCheckedBytes ||
+                downloadedBytes - lastCheckedBytes >= NETWORK_POLICY_RECHECK_INTERVAL_BYTES
+
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 30_000
         private const val MAX_MANIFEST_BYTES = 32 * 1024L
@@ -269,6 +275,7 @@ class AppUpdateManager(
                 require(contentType == APK_MIME) { "Update service returned an unexpected APK content type." }
                 val digest = MessageDigest.getInstance("SHA-256")
                 var downloaded = 0L
+                var lastPolicyCheckBytes = 0L
                 BufferedInputStream(connection.inputStream).use { input ->
                     FileOutputStream(apkFile).use { output ->
                         val buffer = ByteArray(64 * 1024)
@@ -279,11 +286,24 @@ class AppUpdateManager(
                             require(downloaded <= update.apkSizeBytes) { "Downloaded APK is larger than the release manifest." }
                             digest.update(buffer, 0, count)
                             output.write(buffer, 0, count)
+
+                            // Re-read the persisted Offline-only preference at bounded intervals
+                            // during large transfers, rather than trusting the pre-request check.
+                            if (shouldRecheckNetworkPolicy(downloaded, lastPolicyCheckBytes)) {
+                                check(networkAccessPolicy?.isNetworkAllowed() == true) {
+                                    "Network access was disabled during APK download. The partial APK was discarded."
+                                }
+                                lastPolicyCheckBytes = downloaded
+                            }
                         }
                         output.fd.sync()
                     }
                 }
 
+                // Catch a policy change after the last interval but before the stream completed.
+                check(networkAccessPolicy?.isNetworkAllowed() == true) {
+                    "Network access was disabled before APK verification. The downloaded APK was discarded."
+                }
                 require(downloaded == update.apkSizeBytes) { "Downloaded APK size does not match the release manifest." }
                 val actualDigest = digest.digest().joinToString("") { "%02x".format(it) }
                 require(actualDigest == update.sha256) { "APK SHA-256 verification failed. Installation was blocked." }

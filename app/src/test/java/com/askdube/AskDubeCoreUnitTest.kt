@@ -13,6 +13,7 @@ import com.askdube.core.storage.OAuthCloudDriveAdapter
 import com.askdube.core.storage.OAuthDriveConfig
 import com.askdube.core.storage.S3CompatibleStorageProvider
 import com.askdube.core.storage.S3ProviderConfig
+import com.askdube.core.update.AppUpdateManager
 import com.askdube.core.storage.isValidS3ObjectKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +35,16 @@ class AskDubeCoreUnitTest {
     fun offlineOnlyNetworkPolicy_failsClosedWhenEnabled() {
         assertFalse(NetworkAccessPolicy.allowsNetwork(offlineOnlyMode = true))
         assertTrue(NetworkAccessPolicy.allowsNetwork(offlineOnlyMode = false))
+    }
+
+    @Test
+    fun updateDownloadNetworkPolicy_isRecheckedAtBoundedIntervalsAndOnCounterRegression() {
+        val interval = AppUpdateManager.NETWORK_POLICY_RECHECK_INTERVAL_BYTES
+        assertFalse(AppUpdateManager.shouldRecheckNetworkPolicy(0L, 0L))
+        assertFalse(AppUpdateManager.shouldRecheckNetworkPolicy(interval - 1L, 0L))
+        assertTrue(AppUpdateManager.shouldRecheckNetworkPolicy(interval, 0L))
+        assertTrue(AppUpdateManager.shouldRecheckNetworkPolicy(interval * 2L, interval))
+        assertTrue(AppUpdateManager.shouldRecheckNetworkPolicy(0L, interval))
     }
 
     @Test
