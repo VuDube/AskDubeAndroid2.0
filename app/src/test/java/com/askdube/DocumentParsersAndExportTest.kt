@@ -24,6 +24,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
 import java.io.ByteArrayInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -294,6 +296,48 @@ class DocumentParsersAndExportTest {
             }
             return entries
         }
+        fun assertPackageXmlAndRelationships(parts: Map<String, String>) {
+            val factory = DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = true
+                isXIncludeAware = false
+                isExpandEntityReferences = false
+                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                setFeature("http://xml.org/sax/features/external-general-entities", false)
+                setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+                setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
+            }
+            val parsed = parts.filterKeys { it.endsWith(".xml") || it.endsWith(".rels") }
+                .mapValues { (name, xml) ->
+                    runCatching {
+                        factory.newDocumentBuilder().parse(ByteArrayInputStream(xml.toByteArray(Charsets.UTF_8)))
+                    }.getOrElse { failure ->
+                        throw AssertionError("Invalid XML package part: $name", failure)
+                    }
+                }
+            val relNamespace = "http://schemas.openxmlformats.org/package/2006/relationships"
+            parsed.filterKeys { it.endsWith(".rels") }.forEach { (relPath, document) ->
+                val sourceDirectory = if (relPath == "_rels/.rels") "" else relPath.substringBeforeLast("/_rels/") + "/"
+                val relationships = document.getElementsByTagNameNS(relNamespace, "Relationship")
+                for (index in 0 until relationships.length) {
+                    val relationship = relationships.item(index) as org.w3c.dom.Element
+                    if (relationship.getAttribute("TargetMode") == "External") continue
+                    val stack = sourceDirectory.split('/').filter(String::isNotBlank).toMutableList()
+                    relationship.getAttribute("Target").split('/').forEach { segment ->
+                        when (segment) {
+                            "", "." -> Unit
+                            ".." -> if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+                            else -> stack.add(segment)
+                        }
+                    }
+                    val resolvedTarget = stack.joinToString("/")
+                    assertTrue(
+                        "Broken OOXML relationship in $relPath -> $resolvedTarget",
+                        parts.containsKey(resolvedTarget)
+                    )
+                }
+            }
+        }
 
         val docx = DraftQaAnalyzer.renderExportBytes(title, body, ExportFormat.DOCX)
         val docxParts = unzip(docx.bytes)
@@ -303,6 +347,7 @@ class DocumentParsersAndExportTest {
         assertTrue(docxParts.getValue("word/document.xml").contains("&lt;script&gt;"))
         assertTrue(docxParts.getValue("word/document.xml").contains("Practitioner Review Required"))
         assertEquals(64, docx.sha256Hash.length)
+        assertPackageXmlAndRelationships(docxParts)
 
         val xlsx = DraftQaAnalyzer.renderExportBytes(title, body, ExportFormat.XLSX)
         val xlsxParts = unzip(xlsx.bytes)
@@ -311,7 +356,9 @@ class DocumentParsersAndExportTest {
         assertTrue(xlsxParts.containsKey("xl/_rels/workbook.xml.rels"))
         assertTrue(xlsxParts.containsKey("xl/worksheets/sheet1.xml"))
         assertTrue(xlsxParts.getValue("xl/worksheets/sheet1.xml").contains("&lt;script&gt;"))
+        assertFalse(xlsxParts.getValue("xl/worksheets/sheet1.xml").contains("<f>"))
         assertEquals(64, xlsx.sha256Hash.length)
+        assertPackageXmlAndRelationships(xlsxParts)
 
         val pptx = DraftQaAnalyzer.renderExportBytes(title, body, ExportFormat.PPTX)
         val pptxParts = unzip(pptx.bytes)
@@ -324,6 +371,17 @@ class DocumentParsersAndExportTest {
         assertTrue(pptxParts.containsKey("ppt/slides/slide1.xml"))
         assertTrue(pptxParts.getValue("ppt/slides/slide1.xml").contains("&lt;script&gt;"))
         assertEquals(64, pptx.sha256Hash.length)
+        assertPackageXmlAndRelationships(pptxParts)
+
+        val multiSlideBody = (1..45).joinToString("\\n") { "Evidence paragraph $it: verified source excerpt and review note." }
+        val multiSlide = unzip(DraftQaAnalyzer.renderExportBytes("Forensic Report", multiSlideBody, ExportFormat.PPTX).bytes)
+        assertTrue("Long presentation must paginate into more than one slide.", multiSlide.containsKey("ppt/slides/slide2.xml"))
+        assertPackageXmlAndRelationships(multiSlide)
+
+        val oversize = runCatching {
+            DraftQaAnalyzer.renderExportBytes("Large", "x".repeat(1_500_001), ExportFormat.DOCX)
+        }
+        assertTrue("Oversized exports must fail before allocating a package.", oversize.isFailure)
     }
 
     @Test

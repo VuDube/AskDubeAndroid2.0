@@ -14,6 +14,8 @@ A production-quality selectable-text PDF parser with source-page mapping remains
 
 AskDube provides dependency-light Office Open XML export generation for DOCX, XLSX and PPTX in addition to PDF, Markdown, TXT, HTML, RTF and CSV. DOCX includes a WordprocessingML main document part, XLSX includes a workbook and inline-string worksheet, and PPTX includes a presentation, slide, master, blank layout and theme. All user-derived text is XML-escaped; spreadsheet cells use inline strings rather than formulas. Exports carry the practitioner-review notice and a SHA-256 digest through the common export result.
 
+Office export generation rejects input above 1.5 million combined characters before package assembly to bound transient heap use on low-memory devices. The current automated tests parse every generated XML/relationship part, verify internal relationship targets resolve, check required package parts, safe text escaping and output checksums, and exercise multi-slide output. These tests still do not replace application-level opening/rendering validation.
+
 The current automated tests assert required package parts, safe text escaping and output checksums. They do not replace validation in Microsoft Office/LibreOffice on physical target devices, complex-document layout testing, or large-export memory profiling. Exports remain review drafts and do not imply legal approval.
 
 ## 2. Prompt-Injection Guard & Verified Citations
