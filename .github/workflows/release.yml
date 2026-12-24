@@ -240,7 +240,8 @@ jobs:
           cores: 4
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-metrics -camera-back none
           # Keep the full smoke sequence in one physical line: this action runs script lines in separate shells.
-          script: adb install -r "$GITHUB_WORKSPACE/dist/AskDube-$VERSION_NAME.apk" && adb shell am start -W -n com.aistudio.askdube.legalza/com.askdube.MainActivity | tee "$GITHUB_WORKSPACE/release-launch.txt" && grep -q "Status: ok" "$GITHUB_WORKSPACE/release-launch.txt" && adb shell pidof com.aistudio.askdube.legalza
+          script: >-
+            adb install -r "$GITHUB_WORKSPACE/dist/AskDube-$VERSION_NAME.apk" && adb shell am start -W -n com.aistudio.askdube.legalza/com.askdube.MainActivity > "$GITHUB_WORKSPACE/release-launch.txt" 2>&1 && grep -q "Status: ok" "$GITHUB_WORKSPACE/release-launch.txt" && adb shell pidof com.aistudio.askdube.legalza
         env:
           VERSION_NAME: ${{ steps.release.outputs.version_name }}
 
