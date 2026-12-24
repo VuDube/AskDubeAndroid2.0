@@ -213,11 +213,14 @@ class DocumentParsersAndExportTest {
     fun pdfBoxMarksBlankPagesForOfflineOcrWithoutInventingText() {
         val tempDir = File(context.cacheDir, "pdf_blank_page_tests").apply { mkdirs() }
         val pdfFile = File(tempDir, "blank.pdf")
-        PdfDocument().use { document ->
+        val document = PdfDocument()
+        try {
             val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
             val page = document.startPage(pageInfo)
             document.finishPage(page)
-            pdfFile.outputStream().use(document::writeTo)
+            pdfFile.outputStream().use { output -> document.writeTo(output) }
+        } finally {
+            document.close()
         }
 
         val outcome = ingestionService.extractFileForTest(pdfFile, "pdf", "application/pdf")

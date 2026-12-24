@@ -7,6 +7,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.database.ConfidentialityClass
+import com.askdube.core.database.DocumentEntity
+import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.MatterEntity
 import com.askdube.core.documents.DocumentIngestionService
 import com.askdube.core.documents.EncryptedDocumentStorage
@@ -15,6 +17,7 @@ import com.askdube.core.security.VaultDatabaseSecurity
 import kotlinx.coroutines.runBlocking
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -243,8 +246,9 @@ class VaultDatabaseSecurityInstrumentedTest {
                 .openHelperFactory(SupportOpenHelperFactory(passphrase.copyOf()))
                 .allowMainThreadQueries()
                 .build()
+            val reopenedDatabase = requireNotNull(encryptedRoom)
             runBlocking {
-                val reopened = encryptedRoom.documentDao().searchChunksFts("persistent", null, 10)
+                val reopened = reopenedDatabase.documentDao().searchChunksFts("persistent", null, 10)
                 assertEquals("fts5-reopen-chunk", reopened.single().chunkId)
             }
         } finally {
