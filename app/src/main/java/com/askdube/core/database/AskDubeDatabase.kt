@@ -299,6 +299,13 @@ abstract class AskDubeDatabase : RoomDatabase() {
             }
         }
 
+        /** Shared by production Room creation and SQLCipher instrumentation tests. */
+        internal fun fts5IndexCallback(): RoomDatabase.Callback = object : RoomDatabase.Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                createFts5SearchIndex(db, rebuildFromContentTable = false)
+            }
+        }
+
         /**
          * FTS5 uses the existing document_chunks table as its authoritative external content.
          * The originals and chunk rows are never rewritten by this operation; only the search
@@ -386,11 +393,7 @@ abstract class AskDubeDatabase : RoomDatabase() {
                     )
                         .openHelperFactory(security.openHelperFactory)
                         .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                        .addCallback(object : RoomDatabase.Callback() {
-                            override fun onCreate(db: SupportSQLiteDatabase) {
-                                createFts5SearchIndex(db, rebuildFromContentTable = false)
-                            }
-                        })
+                        .addCallback(fts5IndexCallback())
                         .build()
 
                     try {

@@ -146,6 +146,7 @@ class VaultDatabaseSecurityInstrumentedTest {
                 fts5DatabaseName
             )
                 .openHelperFactory(SupportOpenHelperFactory(passphrase.copyOf()))
+                .addCallback(AskDubeDatabase.fts5IndexCallback())
                 .allowMainThreadQueries()
                 .build()
 

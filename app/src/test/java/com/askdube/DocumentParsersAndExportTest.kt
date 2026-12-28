@@ -1,12 +1,13 @@
 package com.askdube
 
 import android.content.Context
-import android.graphics.pdf.PdfDocument
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.database.DocumentChunkEntity
 import com.askdube.core.database.MatterEntity
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.askdube.core.documents.DocumentIngestionService
 import com.askdube.core.documents.forEachBoundedZipEntry
 import com.askdube.core.documents.FormatSupportLevel
@@ -213,14 +214,9 @@ class DocumentParsersAndExportTest {
     fun pdfBoxMarksBlankPagesForOfflineOcrWithoutInventingText() {
         val tempDir = File(context.cacheDir, "pdf_blank_page_tests").apply { mkdirs() }
         val pdfFile = File(tempDir, "blank.pdf")
-        val document = PdfDocument()
-        try {
-            val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-            val page = document.startPage(pageInfo)
-            document.finishPage(page)
-            pdfFile.outputStream().use { output -> document.writeTo(output) }
-        } finally {
-            document.close()
+        PDDocument().use { document ->
+            document.addPage(PDPage())
+            document.save(pdfFile)
         }
 
         val outcome = ingestionService.extractFileForTest(pdfFile, "pdf", "application/pdf")
