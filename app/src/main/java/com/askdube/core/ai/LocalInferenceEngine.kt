@@ -442,7 +442,7 @@ class LocalInferenceManager(
             chunks.isNotEmpty() ->
                 "Local FTS5 Retrieval (${chunks.size} passage${if (chunks.size == 1) "" else "s"}) • Neural model not active"
             else ->
-                "Local SA Legal Rules Engine (${pack.manifest.version}) • Neural model not active"
+                "Local Structured Legal Workflow (${pack.manifest.version}) • Neural model not active"
         }
 
         val response = build12PartLegalResponse(
