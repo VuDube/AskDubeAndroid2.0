@@ -213,7 +213,7 @@ class LocalInferenceManager(
             ModelLifecycleState.DOWNLOAD_PAUSED ->
                 "Download paused at ${DateTimeUtils.formatBytes(partFile.length())}. Tap Resume to continue."
             else ->
-                "Qwen3-0.6B is not installed. Download is deliberately disabled until a Cactus-compatible ARM64 artifact, exact revision, licence, size and SHA-256 digest are validated. FTS4 retrieval and deterministic legal workflows remain available offline."
+                "Qwen3-0.6B is not installed. Download is deliberately disabled until a Cactus-compatible ARM64 artifact, exact revision, licence, size and SHA-256 digest are validated. FTS5 retrieval and deterministic legal workflows remain available offline."
         }
 
         return InferenceStatusSnapshot(
@@ -440,7 +440,7 @@ class LocalInferenceManager(
             currentStatus.lifecycleState == ModelLifecycleState.READY ->
                 "Local Cactus Qwen3-0.6B • On-device (${pack.manifest.version})"
             chunks.isNotEmpty() ->
-                "Local FTS4 Retrieval (${chunks.size} passage${if (chunks.size == 1) "" else "s"}) • Neural model not active"
+                "Local FTS5 Retrieval (${chunks.size} passage${if (chunks.size == 1) "" else "s"}) • Neural model not active"
             else ->
                 "Local SA Legal Rules Engine (${pack.manifest.version}) • Neural model not active"
         }
