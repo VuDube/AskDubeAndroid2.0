@@ -8,7 +8,6 @@ import javax.inject.Provider
 import com.askdube.core.ai.LocalInferenceManager
 import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.datastore.UserPreferencesRepository
-import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.documents.DocumentIngestionService
 import com.askdube.core.documents.EncryptedDocumentStorage
 import com.askdube.core.forensics.ForensicAuditEngine

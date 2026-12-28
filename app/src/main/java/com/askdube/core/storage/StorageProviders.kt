@@ -192,6 +192,16 @@ object SafStorageProvider {
  * implementing AWS Signature Version 4 and client-side AKD1 envelope AES-256-GCM encryption
  * prior to HTTPS upload, using opaque object keys without client/matter plaintext leakage.
  */
+/** Accept only explicit HTTPS endpoints; reject userinfo and query/fragment injection. */
+internal fun isValidS3Endpoint(endpoint: String): Boolean {
+    val uri = runCatching { URI(endpoint) }.getOrNull() ?: return false
+    return uri.scheme?.equals("https", ignoreCase = true) == true &&
+        !uri.host.isNullOrBlank() &&
+        uri.userInfo == null &&
+        uri.query == null &&
+        uri.fragment == null
+}
+
 /** Accept only opaque object keys minted by AskDube; reject traversal and URL syntax. */
 internal fun isValidS3ObjectKey(objectKey: String): Boolean =
     objectKey.matches(Regex("^askdube/(?:unassigned|[a-f0-9]{12})/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\.akd1$")) &&
@@ -202,10 +212,13 @@ class S3CompatibleStorageProvider(
 ) : DocumentStorageProvider {
     override val providerId: String = config.providerId
 
-    /** Remote storage is denied unless the persisted global network policy is explicitly supplied and allows it. */
+    /** Enforce the persisted offline policy and validate the endpoint for every remote operation. */
     private suspend fun requireNetworkAccess() {
         check(networkAccessPolicy?.isNetworkAllowed() == true) {
             "Remote cloud storage is blocked because network permission is unavailable or Offline-only mode is enabled."
+        }
+        require(isValidS3Endpoint(config.endpoint)) {
+            "S3 endpoint must be a valid HTTPS URL without embedded credentials, query strings or fragments."
         }
     }
 
@@ -221,7 +234,6 @@ class S3CompatibleStorageProvider(
     override suspend fun verifyConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             requireNetworkAccess()
-            require(config.endpoint.startsWith("https://")) { "S3 endpoint must use HTTPS." }
             require(config.bucket.isNotBlank() && config.accessKeyId.isNotBlank() && config.secretAccessKey.isNotBlank()) {
                 "Bucket, Access Key ID, and Secret Access Key are required."
             }
@@ -233,6 +245,7 @@ class S3CompatibleStorageProvider(
             )
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = false
                 connectTimeout = 8000
                 readTimeout = 8000
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
@@ -257,6 +270,7 @@ class S3CompatibleStorageProvider(
             val headers = signAwsV4("GET", urlStr, sha256Hex(ByteArray(0)))
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = false
                 connectTimeout = 8000
                 readTimeout = 8000
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
@@ -288,6 +302,7 @@ class S3CompatibleStorageProvider(
             )
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "PUT"
+                instanceFollowRedirects = false
                 connectTimeout = 10000
                 readTimeout = 20000
                 doOutput = true
@@ -322,6 +337,7 @@ class S3CompatibleStorageProvider(
             val headers = signAwsV4("GET", urlStr, sha256Hex(ByteArray(0)))
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = false
                 connectTimeout = 10000
                 readTimeout = 20000
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
@@ -342,6 +358,7 @@ class S3CompatibleStorageProvider(
             val headers = signAwsV4("DELETE", urlStr, sha256Hex(ByteArray(0)))
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "DELETE"
+                instanceFollowRedirects = false
                 connectTimeout = 8000
                 readTimeout = 8000
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
@@ -491,6 +508,7 @@ class OAuthCloudDriveAdapter(
             }
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = if (config.providerId == "dropbox") "POST" else "GET"
+                instanceFollowRedirects = false
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("Authorization", "Bearer ${config.accessToken}")

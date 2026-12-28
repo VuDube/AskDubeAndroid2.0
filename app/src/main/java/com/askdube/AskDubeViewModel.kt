@@ -1392,7 +1392,7 @@ class AskDubeViewModel @Inject constructor(application: Application) : AndroidVi
             val res = s3.verifyConnection()
             res.onSuccess { msg ->
                 db.draftingAndResearchDao().updateCloudProvider(
-                    provider.copy(connectionStatus = "Connection verified (test only)", lastSyncedAt = DateTimeUtils.nowMillis())
+                    provider.copy(connectionStatus = "Connection verified (test only)")
                 )
                 logAudit(null, "STORAGE_PROVIDER_VERIFIED", msg)
                 emitMessage(msg)

@@ -20,6 +20,7 @@ import java.net.URI
 import com.askdube.core.ai.validateModelDownloadResponse
 import com.askdube.core.ai.shouldRecheckModelDownloadNetworkPolicy
 import com.askdube.core.ai.MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES
+import com.askdube.core.storage.isValidS3Endpoint
 import com.askdube.core.storage.isValidS3ObjectKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -154,6 +155,17 @@ class AskDubeCoreUnitTest {
         val result = provider.verifyConnection()
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()?.message?.contains("Remote cloud storage is blocked") == true)
+    }
+
+    @Test
+    fun s3EndpointValidation_requiresHttpsAndRejectsCredentialOrQueryInjection() {
+        assertTrue(isValidS3Endpoint("https://s3.af-south-1.amazonaws.com"))
+        assertTrue(isValidS3Endpoint("HTTPS://storage.example.invalid:9000/minio"))
+        assertFalse(isValidS3Endpoint("http://s3.af-south-1.amazonaws.com"))
+        assertFalse(isValidS3Endpoint("https:///missing-host"))
+        assertFalse(isValidS3Endpoint("https://user:password@storage.example.invalid"))
+        assertFalse(isValidS3Endpoint("https://storage.example.invalid?redirect=https://attacker.invalid"))
+        assertFalse(isValidS3Endpoint("https://storage.example.invalid#fragment"))
     }
 
     @Test
