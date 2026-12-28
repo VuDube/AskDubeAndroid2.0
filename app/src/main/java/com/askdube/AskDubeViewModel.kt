@@ -1311,21 +1311,47 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
         secretKey: String
     ) {
         viewModelScope.launch {
+            val normalizedEndpoint = endpoint.trim()
+            val normalizedRegion = region.trim()
+            val normalizedBucket = bucket.trim()
+            val normalizedAccessKey = accessKey.trim()
+            val normalizedSecretKey = secretKey.trim()
+            val endpointUri = runCatching { java.net.URI(normalizedEndpoint) }.getOrNull()
+            val validConfig = endpointUri?.scheme.equals("https", ignoreCase = true) &&
+                !endpointUri?.host.isNullOrBlank() &&
+                endpointUri?.userInfo == null &&
+                endpointUri?.query == null &&
+                endpointUri?.fragment == null &&
+                normalizedRegion.isNotBlank() &&
+                normalizedBucket.isNotBlank() &&
+                normalizedAccessKey.isNotBlank() &&
+                normalizedSecretKey.isNotBlank()
+            if (!validConfig) {
+                emitMessage("S3 configuration was not saved. Provide an HTTPS endpoint, region, bucket, access key and secret key; endpoint credentials, query strings and fragments are not accepted.")
+                return@launch
+            }
+
             val configObj = JSONObject()
-                .put("endpoint", endpoint.trim())
-                .put("region", region.trim())
-                .put("bucket", bucket.trim())
-                .put("accessKey", accessKey.trim())
-                .put("secretKey", secretKey.trim())
+                .put("endpoint", normalizedEndpoint)
+                .put("region", normalizedRegion)
+                .put("bucket", normalizedBucket)
+                .put("accessKey", normalizedAccessKey)
+                .put("secretKey", normalizedSecretKey)
                 .toString()
-            val encrypted = KeystoreCryptoManager.encryptString(configObj).getOrDefault("")
-            val hasConfig = endpoint.isNotBlank() && bucket.isNotBlank() && accessKey.isNotBlank() && secretKey.isNotBlank()
+            val encrypted = KeystoreCryptoManager.encryptString(configObj).getOrElse { failure ->
+                emitMessage("S3 credentials were not saved because Android Keystore encryption failed. Existing provider configuration was left unchanged.")
+                logAudit(null, "STORAGE_PROVIDER_CONFIG_FAILED", "S3 credential encryption failed (${failure.javaClass.simpleName}); no plaintext credentials were persisted.")
+                return@launch
+            }
+            check(encrypted.isNotBlank()) {
+                "Android Keystore returned an empty encrypted S3 configuration."
+            }
             db.draftingAndResearchDao().updateCloudProvider(
                 provider.copy(
-                    endpointOrBucket = if (hasConfig) "$bucket ($region)" else "",
-                    accountLabel = if (hasConfig) endpoint.trim() else "",
+                    endpointOrBucket = "$normalizedBucket ($normalizedRegion)",
+                    accountLabel = normalizedEndpoint,
                     encryptedConfigJson = encrypted,
-                    connectionStatus = if (hasConfig) "Configured (Credentials Encrypted — Tap Verify)" else "Not configured"
+                    connectionStatus = "Configured (Credentials Encrypted — Tap Verify)"
                 )
             )
             logAudit(null, "STORAGE_PROVIDER_UPDATED", "Updated encrypted S3 config for ${provider.displayName}")
@@ -1379,12 +1405,24 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
     fun configureOAuthClientId(provider: CloudProviderEntity, clientId: String) {
         viewModelScope.launch {
             val clean = clientId.trim()
-            val enc = KeystoreCryptoManager.encryptString(JSONObject().put("clientId", clean).toString()).getOrDefault("")
+            if (provider.providerId !in setOf("google_drive", "onedrive", "sharepoint", "dropbox") ||
+                clean.isBlank() || clean.length > 512 || clean.any { it.isWhitespace() }
+            ) {
+                emitMessage("OAuth Client ID was not saved. Select a supported provider and enter its valid public client identifier.")
+                return@launch
+            }
+            val enc = KeystoreCryptoManager.encryptString(JSONObject().put("clientId", clean).toString())
+                .getOrElse { failure ->
+                    emitMessage("OAuth Client ID was not saved because Android Keystore encryption failed. Existing provider configuration was left unchanged.")
+                    logAudit(null, "OAUTH_CLIENT_CONFIG_FAILED", "OAuth client configuration encryption failed (${failure.javaClass.simpleName}).")
+                    return@launch
+                }
+            check(enc.isNotBlank()) { "Android Keystore returned an empty OAuth client configuration." }
             db.draftingAndResearchDao().updateCloudProvider(
                 provider.copy(
                     accountLabel = clean,
                     encryptedConfigJson = enc,
-                    connectionStatus = if (clean.isNotBlank()) "Client ID Saved — OAuth PKCE Consent Pending" else "Not configured"
+                    connectionStatus = "Client ID Saved — OAuth PKCE Consent Pending"
                 )
             )
             logAudit(null, "OAUTH_CLIENT_CONFIGURED", "Updated OAuth Client ID for ${provider.displayName}")
