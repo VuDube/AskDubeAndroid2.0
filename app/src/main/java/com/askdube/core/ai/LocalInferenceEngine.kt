@@ -515,8 +515,8 @@ class LocalInferenceManager(
         sb.appendLine("### 4. Applicable Legal Framework (Republic of South Africa)")
         when (mode) {
             OperatingMode.LEGAL_RESEARCH -> {
-                sb.appendLine("- Constitution of the Republic of South Africa, 1996 (supremacy clause s2, Bill of Rights)")
-                sb.appendLine("- Relevant national legislation, Uniform Rules of Court / Magistrates' Courts Rules, and binding Constitutional Court / SCA / High Court precedent.")
+                sb.appendLine("- No issue-specific legal authority has been independently identified or validated by this deterministic offline response.")
+                sb.appendLine("- Identify the precise cause of action, forum, jurisdiction, applicable date and authority hierarchy; retrieve and verify the relevant primary sources before stating a legal rule.")
             }
             OperatingMode.FORENSIC_INVESTIGATION -> {
                 sb.appendLine("- Distinguish proven facts from party assertions and legal conclusions.")
@@ -526,7 +526,7 @@ class LocalInferenceManager(
                 sb.appendLine("- All generated drafts carry status **Draft — Not Approved** until checked for placeholders, forum, case number, and prescription.")
             }
             OperatingMode.GENERAL_MATTER_ANALYSIS -> {
-                sb.appendLine("- Strict matter isolation enforced for **$matterLabel** under POPIA & attorney-client confidentiality safeguards.")
+                sb.appendLine("- No legal rule or conclusion has been generated. Treat retrieved material as matter-scoped source material and obtain issue-specific legal verification.")
             }
         }
         sb.appendLine()
@@ -546,7 +546,7 @@ class LocalInferenceManager(
         sb.appendLine()
 
         sb.appendLine("### 7. Counterarguments & Contrary Authorities")
-        sb.appendLine("- Assess potential defences, statutory notice non-compliance, prescription (Prescription Act 68 of 1969), or competing factual explanations before filing.")
+        sb.appendLine("- No defence, contrary authority or limitation period has been inferred by this deterministic offline response. Identify issue-specific opposing arguments and verify each against current primary sources before relying on them.")
         sb.appendLine()
 
         sb.appendLine("### 8. Evidential or Procedural Gaps")
