@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,6 +56,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.askdube.core.database.MatterStatus
 import com.askdube.core.security.BiometricLockManager
+import com.askdube.core.security.BiometricCapability
 import com.askdube.ui.navigation.AskDubeRoute
 import com.askdube.ui.navigation.TopLevelDestination
 import com.askdube.ui.screens.AppLockOverlayScreen
@@ -77,6 +79,29 @@ import com.askdube.ui.screens.SettingsScreen
 import com.askdube.ui.screens.WorkflowsScreen
 import com.askdube.ui.theme.AskDubeTheme
 import com.askdube.ui.theme.PrimaryNavy
+
+private fun runAfterCloudReauthentication(
+    activity: FragmentActivity,
+    action: () -> Unit
+) {
+    if (BiometricLockManager.checkCapability(activity) != BiometricCapability.AVAILABLE) {
+        Toast.makeText(
+            activity,
+            "Set up a strong biometric or device screen lock before accessing cloud-provider credentials.",
+            Toast.LENGTH_LONG
+        ).show()
+        return
+    }
+    BiometricLockManager.authenticate(
+        activity = activity,
+        title = "Confirm cloud-provider access",
+        subtitle = "Authenticate before viewing, saving or testing provider credentials.",
+        onSuccess = action,
+        onError = { message ->
+            Toast.makeText(activity, "Cloud-provider action cancelled: $message", Toast.LENGTH_LONG).show()
+        }
+    )
+}
 
 class MainActivity : FragmentActivity() {
     private val viewModel: AskDubeViewModel by viewModels()
@@ -815,10 +840,22 @@ private fun AppNavHost(
                 syncJobs = syncJobs,
                 unresolvedConflicts = unresolvedConflicts,
                 onBack = { navController.popBackStack() },
-                onConfigureS3 = viewModel::configureS3Full,
-                onVerifyS3 = viewModel::verifyS3Connection,
+                onConfigureS3 = { provider, endpoint, region, bucket, accessKey, secretKey ->
+                    runAfterCloudReauthentication(activity) {
+                        viewModel.configureS3Full(provider, endpoint, region, bucket, accessKey, secretKey)
+                    }
+                },
+                onVerifyS3 = { provider ->
+                    runAfterCloudReauthentication(activity) {
+                        viewModel.verifyS3Connection(provider)
+                    }
+                },
                 onConfigureOAuth = viewModel::configureOAuthClientId,
-                onDisconnect = viewModel::disconnectCloudProvider,
+                onDisconnect = { provider ->
+                    runAfterCloudReauthentication(activity) {
+                        viewModel.disconnectCloudProvider(provider)
+                    }
+                },
                 onToggleWifiOnly = viewModel::toggleProviderWifiOnly,
                 onResolveConflict = viewModel::resolveSyncConflict
             )

@@ -341,7 +341,7 @@ fun CloudConnectionsScreen(
     var oauthEditingProvider by remember { mutableStateOf<CloudProviderEntity?>(null) }
 
     Scaffold(
-        topBar = { AskDubeTopBar(title = "Cloud Storage & Sync", subtitle = "Setup preview • Secure sync not yet enabled", onBack = onBack) }
+        topBar = { AskDubeTopBar(title = "Cloud Storage & Sync", subtitle = "S3 connection setup • Backup and sync disabled", onBack = onBack) }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -353,7 +353,7 @@ fun CloudConnectionsScreen(
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Text(
-                        text = "Cloud backup and sync are disabled in this build. The existing document-ingestion path still stores plaintext originals and extracted text locally, and portable vault-key recovery is not implemented. Provider connection, configuration, sync and conflict actions are intentionally unavailable. Do not upload confidential legal material. These controls will remain locked until encryption, recovery and provider acceptance tests pass.",
+                        text = "Stage 1 enables only S3 credential setup, connection verification and disconnection; each action requires biometric or device-credential reauthentication. Upload, download, backup, sync and conflict resolution remain disabled. Persistent originals use AKD1 authenticated encryption and the Room vault uses SQLCipher; import temporarily stages plaintext in app-private cache and removes it on normal completion. Portable vault-key recovery and provider transfer acceptance are not complete. Do not upload confidential legal material. Google Drive, OneDrive, SharePoint and Dropbox OAuth flows are not yet implemented.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(12.dp)
                     )
@@ -415,15 +415,15 @@ fun CloudConnectionsScreen(
                             }
                             Row {
                                 if (isConfigured) {
-                                    TextButton(enabled = false, onClick = { onDisconnect(provider) }) { Text("Disconnect") }
+                                    TextButton(enabled = isS3, onClick = { onDisconnect(provider) }) { Text("Disconnect") }
                                 }
                                 if (isS3) {
                                     if (isConfigured) {
-                                        TextButton(enabled = false, onClick = { onVerifyS3(provider) }) { Text("Verify") }
+                                        TextButton(enabled = true, onClick = { onVerifyS3(provider) }) { Text("Verify") }
                                     }
-                                    TextButton(enabled = false, onClick = { s3EditingProvider = provider }) { Text("Configure") }
+                                    TextButton(enabled = true, onClick = { s3EditingProvider = provider }) { Text("Configure") }
                                 } else {
-                                    TextButton(enabled = false, onClick = { oauthEditingProvider = provider }) { Text("Client ID") }
+                                    TextButton(enabled = false, onClick = { oauthEditingProvider = provider }) { Text("OAuth pending") }
                                 }
                             }
                         }
