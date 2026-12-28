@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
 import com.askdube.core.ai.InferenceStatusSnapshot
@@ -94,8 +96,9 @@ import org.json.JSONObject
 import java.io.File
 import java.math.BigDecimal
 
+@HiltViewModel
 @OptIn(ExperimentalCoroutinesApi::class)
-class AskDubeViewModel(application: Application) : AndroidViewModel(application) {
+class AskDubeViewModel @Inject constructor(application: Application) : AndroidViewModel(application) {
     private val app = application as AskDubeApplication
     private val db = app.database
     private val prefsRepo = app.preferencesRepository
@@ -1389,7 +1392,7 @@ class AskDubeViewModel(application: Application) : AndroidViewModel(application)
             val res = s3.verifyConnection()
             res.onSuccess { msg ->
                 db.draftingAndResearchDao().updateCloudProvider(
-                    provider.copy(connectionStatus = "Connected", lastSyncedAt = DateTimeUtils.nowMillis())
+                    provider.copy(connectionStatus = "Connection verified (test only)", lastSyncedAt = DateTimeUtils.nowMillis())
                 )
                 logAudit(null, "STORAGE_PROVIDER_VERIFIED", msg)
                 emitMessage(msg)

@@ -12,6 +12,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.hilt.android)
 }
 
 val releaseKeystorePath: String? = System.getenv("RELEASE_KEYSTORE_PATH")
@@ -187,6 +188,8 @@ dependencies {
     implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.mlkit.text.recognition)
     implementation(libs.pdfbox.android)
+    implementation(libs.hilt.android)
+    ksp(libs.hilt.compiler)
 
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)

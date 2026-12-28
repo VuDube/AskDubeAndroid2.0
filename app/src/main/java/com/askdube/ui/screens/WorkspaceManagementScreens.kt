@@ -397,7 +397,7 @@ fun CloudConnectionsScreen(
                             StatusBadge(
                                 label = provider.connectionStatus,
                                 tone = when {
-                                    provider.connectionStatus == "Connected" -> BadgeTone.SUCCESS
+                                    provider.connectionStatus.contains("verified", ignoreCase = true) -> BadgeTone.SUCCESS
                                     provider.connectionStatus.contains("Failed", true) -> BadgeTone.ERROR
                                     isConfigured -> BadgeTone.INFO
                                     else -> BadgeTone.NEUTRAL

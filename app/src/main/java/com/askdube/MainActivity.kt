@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import dagger.hilt.android.AndroidEntryPoint
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -103,6 +104,7 @@ private fun runAfterCloudReauthentication(
     )
 }
 
+@AndroidEntryPoint
 class MainActivity : FragmentActivity() {
     private val viewModel: AskDubeViewModel by viewModels()
     private var pendingUpdateVersionCode: Int? = null

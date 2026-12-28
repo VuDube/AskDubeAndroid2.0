@@ -2,6 +2,9 @@ package com.askdube
 
 import android.app.Application
 import android.util.Log
+import dagger.hilt.android.HiltAndroidApp
+import javax.inject.Inject
+import javax.inject.Provider
 import com.askdube.core.ai.LocalInferenceManager
 import com.askdube.core.database.AskDubeDatabase
 import com.askdube.core.datastore.UserPreferencesRepository
@@ -31,7 +34,16 @@ sealed interface AskDubeStartupState {
     data class Failed(val userMessage: String) : AskDubeStartupState
 }
 
+@HiltAndroidApp
 class AskDubeApplication : Application() {
+    @Inject lateinit var databaseProvider: Provider<AskDubeDatabase>
+    @Inject lateinit var preferencesRepositoryProvider: Provider<UserPreferencesRepository>
+    @Inject lateinit var encryptedDocumentStorageProvider: Provider<EncryptedDocumentStorage>
+    @Inject lateinit var documentIngestionServiceProvider: Provider<DocumentIngestionService>
+    @Inject lateinit var ragEngineProvider: Provider<LocalRagEngine>
+    @Inject lateinit var inferenceManagerProvider: Provider<LocalInferenceManager>
+    @Inject lateinit var researchServiceProvider: Provider<LegalResearchService>
+    @Inject lateinit var forensicAuditEngineProvider: Provider<ForensicAuditEngine>
     lateinit var database: AskDubeDatabase
         private set
     lateinit var preferencesRepository: UserPreferencesRepository
@@ -85,31 +97,18 @@ class AskDubeApplication : Application() {
                     "Android Keystore is not available for the local database key."
                 }
 
-                val openedDatabase = AskDubeDatabase.getInstance(this@AskDubeApplication)
-                EncryptedDocumentStorage(this@AskDubeApplication)
+                // Resolve the dependency graph only after the Keystore master key is ready.
+                // Provider<T> injection keeps database creation out of Hilt's eager Application injection.
+                val openedDatabase = databaseProvider.get()
+                encryptedDocumentStorageProvider.get()
                     .migrateLegacyPlaintextDocuments(openedDatabase)
                 database = openedDatabase
-                preferencesRepository = UserPreferencesRepository(this@AskDubeApplication)
-                documentIngestionService = DocumentIngestionService(
-                    this@AskDubeApplication,
-                    openedDatabase
-                )
-                ragEngine = LocalRagEngine(openedDatabase.documentDao())
-                inferenceManager = LocalInferenceManager(
-                    this@AskDubeApplication,
-                    ragEngine,
-                    NetworkAccessPolicy(preferencesRepository)
-                )
-                researchService = LegalResearchService(
-                    openedDatabase.draftingAndResearchDao(),
-                    NetworkAccessPolicy(preferencesRepository)
-                )
-                forensicAuditEngine = ForensicAuditEngine(
-                    documentDao = openedDatabase.documentDao(),
-                    matterDao = openedDatabase.matterDao(),
-                    forensicDao = openedDatabase.forensicDao(),
-                    auditDao = openedDatabase.draftingAndResearchDao()
-                )
+                preferencesRepository = preferencesRepositoryProvider.get()
+                documentIngestionService = documentIngestionServiceProvider.get()
+                ragEngine = ragEngineProvider.get()
+                inferenceManager = inferenceManagerProvider.get()
+                researchService = researchServiceProvider.get()
+                forensicAuditEngine = forensicAuditEngineProvider.get()
 
                 // Load and verify the prompt pack independently of workspace startup.
                 // A failed integrity check disables legal AI workflows; it never loads

@@ -388,7 +388,7 @@ class LocalInferenceManager(
                 error("Insufficient free physical RAM to initialise model.")
             }
             if (!CactusNativeBridge.isNativeLibraryBundled()) {
-                error("Cactus Compute native ARM64 library (`libcactus.so`) is not bundled in this APK.")
+                error("Cactus Compute native ARM64 library (`libcactus_engine.so`) is not bundled in this APK.")
             }
             check(CactusNativeBridge.isInferenceAdapterIntegrated) {
                 "The Cactus model-loading and inference adapter is not integrated in this build; neural inference cannot be enabled."
