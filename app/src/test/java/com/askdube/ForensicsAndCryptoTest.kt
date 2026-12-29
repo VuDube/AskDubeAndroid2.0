@@ -194,6 +194,36 @@ class ForensicsAndCryptoTest {
         assertTrue(engine.extractDateSignal("The event occurred on 2024-02-29.") != null)
         assertTrue(engine.extractDateSignal("The event occurred on 29 February 2024.") != null)
     }
+
+    @Test
+    fun legalAuthoritySourceLocator_neverInventsPageZeroOrBlockZero() {
+        val unknownPage = DocumentChunkEntity(
+            chunkId = "unknown-page",
+            documentId = "source-document",
+            documentTitle = "affidavit.pdf",
+            matterId = "matter-1",
+            chunkIndex = 0,
+            pageNumber = 0,
+            paragraphStart = 0,
+            paragraphEnd = 0,
+            headingPath = "",
+            content = "Prescription Act 68 of 1969",
+            sha256Hash = "a".repeat(64),
+            ocrDerived = false,
+            createdAt = 1L
+        )
+        assertEquals(
+            "Referenced in affidavit.pdf (page locator unavailable; extracted block locator unavailable)",
+            com.askdube.core.forensics.legalAuthoritySourceLocator(unknownPage)
+        )
+
+        val knownPage = unknownPage.copy(pageNumber = 3, paragraphStart = 4, paragraphEnd = 6)
+        assertEquals(
+            "Referenced in affidavit.pdf (p.3; extracted blocks 4-6)",
+            com.askdube.core.forensics.legalAuthoritySourceLocator(knownPage)
+        )
+    }
+
     @Test
     fun citationValidator_rejectsBlankExcerptAndWeakHashPrefix() = runBlocking {
         val hash = "a".repeat(64)

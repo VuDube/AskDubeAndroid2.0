@@ -41,6 +41,23 @@ data class ForensicAuditSummary(
     val warnings: List<String>
 )
 
+
+/**
+ * Formats the source location of an extracted legal-authority reference.
+ * A missing page is explicitly unavailable; it must never be rendered as page 0.
+ */
+internal fun legalAuthoritySourceLocator(chunk: DocumentChunkEntity): String {
+    val pageLabel = chunk.pageNumber.takeIf { it > 0 }?.let { "p.$it" } ?: "page locator unavailable"
+    val blockLabel = when {
+        chunk.paragraphStart > 0 && chunk.paragraphEnd == chunk.paragraphStart ->
+            "extracted block ${chunk.paragraphStart}"
+        chunk.paragraphStart > 0 && chunk.paragraphEnd > chunk.paragraphStart ->
+            "extracted blocks ${chunk.paragraphStart}-${chunk.paragraphEnd}"
+        else -> "extracted block locator unavailable"
+    }
+    return "Referenced in ${chunk.documentTitle} ($pageLabel; $blockLabel)"
+}
+
 class ForensicAuditEngine(
     private val documentDao: DocumentDao,
     private val matterDao: MatterDao,
@@ -465,7 +482,7 @@ class ForensicAuditEngine(
                             jurisdiction = "Republic of South Africa",
                             neutralCitationOrActNo = raw,
                             courtOrIssuer = "Parliament of South Africa",
-                            pinpointSectionOrPara = "Referenced in ${chunk.documentTitle} (p.${chunk.pageNumber})",
+                            pinpointSectionOrPara = legalAuthoritySourceLocator(chunk),
                             bindingStatus = "Statute Citation Extracted (Unverified)",
                             currencyStatus = "Currency/status not independently verified.",
                             checkedAt = now
@@ -485,7 +502,7 @@ class ForensicAuditEngine(
                             authorityType = "Judgment",
                             jurisdiction = "Republic of South Africa",
                             neutralCitationOrActNo = raw,
-                            pinpointSectionOrPara = "Referenced in ${chunk.documentTitle} (p.${chunk.pageNumber})",
+                            pinpointSectionOrPara = legalAuthoritySourceLocator(chunk),
                             bindingStatus = "Case Citation Extracted (Unverified)",
                             currencyStatus = "Currency/status not independently verified.",
                             checkedAt = now
