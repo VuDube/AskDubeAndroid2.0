@@ -23,6 +23,8 @@ import com.askdube.core.ai.MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES
 import com.askdube.core.storage.isValidS3Endpoint
 import com.askdube.core.storage.isValidS3ObjectKey
 import com.askdube.core.storage.encodeS3QueryValue
+import com.askdube.core.storage.readBoundedS3ListResponse
+import java.io.ByteArrayInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -167,6 +169,14 @@ class AskDubeCoreUnitTest {
         assertFalse(isValidS3Endpoint("https://user:password@storage.example.invalid"))
         assertFalse(isValidS3Endpoint("https://storage.example.invalid?redirect=https://attacker.invalid"))
         assertFalse(isValidS3Endpoint("https://storage.example.invalid#fragment"))
+    }
+
+    @Test
+    fun s3ListResponse_isBoundedBeforeParsing() {
+        assertEquals("1234", readBoundedS3ListResponse(ByteArrayInputStream("1234".toByteArray()), maxBytes = 4))
+        assertTrue(runCatching {
+            readBoundedS3ListResponse(ByteArrayInputStream("12345".toByteArray()), maxBytes = 4)
+        }.isFailure)
     }
 
     @Test

@@ -10,7 +10,9 @@ import com.askdube.core.datastore.NetworkAccessPolicy
 import com.askdube.core.security.KeystoreCryptoManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -203,6 +205,24 @@ internal fun isValidS3Endpoint(endpoint: String): Boolean {
         uri.fragment == null
 }
 
+internal const val MAX_S3_LIST_RESPONSE_BYTES: Int = 1_048_576
+
+/** Read provider listing XML with a strict byte ceiling before parsing. */
+internal fun readBoundedS3ListResponse(input: InputStream, maxBytes: Int = MAX_S3_LIST_RESPONSE_BYTES): String {
+    require(maxBytes > 0) { "S3 list response limit must be positive." }
+    val output = ByteArrayOutputStream(minOf(maxBytes, 8192))
+    val buffer = ByteArray(8192)
+    var total = 0
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        require(total <= maxBytes - count) { "S3 list response exceeds the configured size limit." }
+        output.write(buffer, 0, count)
+        total += count
+    }
+    return output.toString(Charsets.UTF_8.name())
+}
+
 /** Encode an S3 ListObjectsV2 prefix as an RFC 3986 query-component value. */
 internal fun encodeS3QueryValue(value: String): String =
     URLEncoder.encode(value, Charsets.UTF_8.name())
@@ -284,7 +304,7 @@ class S3CompatibleStorageProvider(
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             val code = conn.responseCode
-            val xml = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else ""
+            val xml = if (code in 200..299) conn.inputStream.use { readBoundedS3ListResponse(it) } else ""
             conn.disconnect()
             if (code !in 200..299) throw AppError.ProviderUnavailable(config.providerId, "List failed HTTP $code")
             parseS3ListXml(xml)
