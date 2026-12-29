@@ -72,6 +72,10 @@ No claim is made that the PackageInstaller remediation, model runtime, or new wo
 | APK signing/release | **Blocked** | Protected main, exact-SHA push-event checks, owner-configured persistent signing identity and pinned certificate, HTTPS update manifest, signed APK verification and GitHub Release publication. |
 | User acceptance | **Blocked** | Explicit product-owner and practitioner acceptance; physical-device evidence. |
 
+## Legal practitioner review sequencing
+
+Per the product owner's explicit instruction on 29 December 2026, South African legal practitioner review of legal content, templates, and legal-output quality is a **post-delivery acceptance activity**. It is not to be represented as completed and is not to be silently inserted as a precondition to technical APK delivery. The APK/release workflow must still pass all technical, security, signing, integrity, installation and target-device gates. Release notes and in-app disclosures must accurately state that legal templates and automated outputs require independent practitioner verification and are not approved legal advice.
+
 ## Release decision
 
-**NO-GO.** No production APK is approved or published by this execution. A debug APK and green PR workflows are not production release evidence. Do not bypass the release workflow, invent signing inputs, rotate existing keys, enable incomplete cloud/passkey/gateway features, or mark blocked gates as passed.
+**NO-GO at the current execution checkpoint.** No production APK is approved or published by this execution. A debug APK and green PR workflows are not production release evidence. Do not bypass the release workflow, invent signing inputs, rotate existing keys, enable incomplete cloud/passkey/gateway features, or mark blocked gates as passed.
