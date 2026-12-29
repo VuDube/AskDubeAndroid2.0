@@ -39,6 +39,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: "false"
 
+      - name: Syntax-check production release readiness gate
+        run: python3 -m py_compile scripts/verify_release_readiness.py
+
       - name: Validate GitHub Actions workflows with pinned actionlint
         shell: bash
         run: |
