@@ -298,18 +298,18 @@ jobs:
             throw "Android Platform Tools (adb) are not installed or are not on PATH on the redmi15c runner."
           }
 
-          $deviceRows = @(& adb devices | Select-Object -Skip 1 | Where-Object { $_ -match "\\sdevice$" })
+          $deviceRows = @(& adb devices | Select-Object -Skip 1 | Where-Object { $_ -match "\sdevice$" })
           if ($deviceRows.Count -ne 1) {
             throw "Exactly one authorised USB Android device must be connected. Found $($deviceRows.Count)."
           }
-          $serial = ($deviceRows[0] -split "\\s+")[0]
+          $serial = ($deviceRows[0] -split "\s+")[0]
 
           $model = (& adb -s $serial shell getprop ro.product.model | Out-String).Trim()
           $marketName = (& adb -s $serial shell getprop ro.product.marketname | Out-String).Trim()
           $abi = (& adb -s $serial shell getprop ro.product.cpu.abi | Out-String).Trim()
           $androidRelease = (& adb -s $serial shell getprop ro.build.version.release | Out-String).Trim()
           $sdk = (& adb -s $serial shell getprop ro.build.version.sdk | Out-String).Trim()
-          if ("$model $marketName" -notmatch "Redmi\\s+15C|25078RA3EA") {
+          if ("$model $marketName" -notmatch "Redmi\s+15C|25078RA3EA") {
             throw "Connected device is not positively identified as Xiaomi Redmi 15C 4G. model='$model' marketName='$marketName'."
           }
           if ($abi -ne "arm64-v8a") {
@@ -317,7 +317,7 @@ jobs:
           }
 
           $memLine = (& adb -s $serial shell cat /proc/meminfo | Select-String "^MemTotal:").Line
-          $physicalRamKb = [int64]([regex]::Match($memLine, "\\d+").Value)
+          $physicalRamKb = [int64]([regex]::Match($memLine, "\d+").Value)
           if ($physicalRamKb -lt 3000000 -or $physicalRamKb -gt 4500000) {
             throw "Physical MemTotal is outside the expected 4 GB handset range: $physicalRamKb kB. Virtual/zRAM is not counted."
           }
@@ -328,7 +328,7 @@ jobs:
           }
           $apk = $apkFiles[0]
           $checksumLine = Get-Content "dist/SHA256SUMS.txt" | Select-Object -First 1
-          $expectedSha = ($checksumLine -split "\\s+")[0].ToLowerInvariant()
+          $expectedSha = ($checksumLine -split "\s+")[0].ToLowerInvariant()
           $actualSha = (Get-FileHash -Path $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($expectedSha -ne $actualSha) {
             throw "Signed APK SHA-256 does not match the candidate checksum."
@@ -343,18 +343,21 @@ jobs:
           & adb -s $serial shell am force-stop com.aistudio.askdube.legalza
           & adb -s $serial logcat -c
           $launch = & adb -s $serial shell am start -W -n com.aistudio.askdube.legalza/com.askdube.MainActivity 2>&1
-          if (($launch -join "`n") -notmatch "Status:\\s+ok") {
+          if (($launch -join "`n") -notmatch "Status:\s+ok") {
             throw "AskDube did not report a successful Activity launch: $($launch -join ' ')"
           }
           Start-Sleep -Seconds 8
-          $pid = (& adb -s $serial shell pidof com.aistudio.askdube.legalza | Out-String).Trim()
-          if ([string]::IsNullOrWhiteSpace($pid)) {
+          $appPid = (& adb -s $serial shell pidof com.aistudio.askdube.legalza | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($appPid)) {
             throw "AskDube process is not running after launch."
           }
 
           $memInfo = & adb -s $serial shell dumpsys meminfo com.aistudio.askdube.legalza
           $pssLine = ($memInfo | Select-String "TOTAL PSS").Line
-          $processLog = & adb -s $serial logcat -d -t 2500 "--pid=$pid"
+          if ([string]::IsNullOrWhiteSpace($pssLine)) {
+            throw "Unable to read AskDube process PSS memory from dumpsys meminfo."
+          }
+          $processLog = & adb -s $serial logcat -d -t 2500 "--pid=$appPid"
           $fatalLines = @($processLog | Select-String "FATAL EXCEPTION|OutOfMemoryError|ANR in")
           if ($fatalLines.Count -gt 0) {
             throw "AskDube emitted a fatal crash, OOM or ANR marker during the physical-device smoke test."
@@ -375,7 +378,7 @@ jobs:
           - APK: $($apk.Name)
           - APK SHA-256: $actualSha
           - Activity launch: PASS
-          - Process alive after launch: PASS (PID $pid)
+          - Process alive after launch: PASS (PID $appPid)
           - Process memory: $pssLine
           - Thermal summary: $thermalSummary
           - Fatal/OOM/ANR markers in app process log: 0
