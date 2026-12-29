@@ -234,6 +234,11 @@ jobs:
             echo "- Android may ask you to allow installation from the app or browser used to download it."
             echo "- Existing installations can update only when the APK is signed with the same persistent AskDube release key."
             echo
+            echo "## Legal-use notice"
+            echo
+            echo "- AskDube is a legal research, document and litigation-support tool; automated outputs and templates are not approved legal advice."
+            echo "- South African legal practitioner review is scheduled after successful APK delivery and installation, as directed by the product owner. Verify legal authorities, templates and outputs with a qualified practitioner before relying on them."
+            echo
             echo "## Integrity"
             echo
             echo "- SHA-256 checksum: see **SHA256SUMS.txt**."
