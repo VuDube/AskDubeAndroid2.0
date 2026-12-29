@@ -172,7 +172,8 @@ class AskDubeCoreUnitTest {
     @Test
     fun s3ListPrefix_isEncodedAsSingleQueryComponent() {
         assertEquals("matter%2Fprivate%20files%2Bfinal%3F%26%3D", encodeS3QueryValue("matter/private files+final?&="))
-        assertEquals("%7Euser", encodeS3QueryValue("~user"))
+        assertEquals("~user", encodeS3QueryValue("~user"))
+        assertEquals("%2A", encodeS3QueryValue("*"))
     }
 
     @Test
