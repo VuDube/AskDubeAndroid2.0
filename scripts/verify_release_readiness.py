@@ -47,6 +47,7 @@ def main() -> int:
         quantisation = field(r'quantisation\s*:\s*String\s*=\s*"([^"]+)"')
         size = field(r'approxSizeBytes\s*:\s*Long\s*=\s*(\d+)')
         weight_version = field(r'weightVersion\s*:\s*String\s*=\s*"([^"]+)"')
+        runtime_name = field(r'runtimeName\s*:\s*String\s*=\s*"([^"]+)"')
         url = field(r'defaultSourceUrl\s*:\s*String\s*=\s*"([^"]*)"')
         digest = field(r'expectedSha256\s*:\s*String\?\s*=\s*"([^"]+)"')
         validated = field(r'artifactValidated\s*:\s*Boolean\s*=\s*(true|false)')
@@ -87,6 +88,8 @@ def main() -> int:
             library_sha = metadata.get("librarySha256", "")
             if not re.fullmatch(r"\d+\.\d+\.\d+", runtime_version):
                 errors.append("Cactus engineVersion must be pinned as exact semantic version X.Y.Z.")
+            elif not runtime_name or runtime_version not in runtime_name:
+                errors.append("Cactus build metadata engineVersion must match the runtime version declared in ModelDescriptor.")
             elif descriptor and weight_version:
                 runtime_parts = tuple(int(part) for part in runtime_version.split("."))
                 weight_parts = tuple(int(part) for part in weight_version.split(".")) + (0,)
