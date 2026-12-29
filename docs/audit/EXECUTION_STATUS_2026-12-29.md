@@ -2,7 +2,7 @@
 
 **Repository:** `VuDube/AskDubeAndroid2.0`  
 **Branch:** `codex/askdube-integration-2026-12-16`  
-**Audited source head:** `07adfb54b27dafd74b99a62984f468859e8d53e1`  
+**Audited source head:** `a10fb5a79ea6ac4781410b7e5d37a560116ed0c9`  
 **Aggregate PR:** #4, open and draft, based on `main`  
 **Release decision:** **NO-GO — no production-signed APK published.**
 
@@ -100,6 +100,66 @@ The persisted offline-only policy is passed into known research, S3, OAuth verif
 
 ## 5. Current decision
 
-**NO-GO for production release.** The latest automated source commit passed CI, emulator instrumentation and CodeQL, and several earlier audit descriptions have now been corrected. This does not close the P0/P1 gates above. No production-signed, side-install-ready APK has been published to GitHub Releases. A debug APK is not a substitute.
+**NO-GO for production release.** The last fully verified commit remains `9261c95343b2f4d6612e27b4528ff01b89fb532d` (CI, emulator instrumentation and both CodeQL analyses passed). The newer current branch head `a10fb5a79ea6ac4781410b7e5d37a560116ed0c9` has only partial workflow evidence so far; do not describe it as fully verified. No production-signed, side-install-ready APK has been published to GitHub Releases. A debug APK is not a substitute.
 
 No process can guarantee zero defects, legal correctness or “best possible” performance without measured target-device and practitioner evidence. Completion must be established by repeatable tests and explicit acceptance records, not by source presence or green CI alone.
+
+
+## 6. Live verification addendum — 29 December 2026
+
+This section is the authoritative live update for the source state checked on 29 December 2026. It supersedes the older head/status labels and any conflicting 21 December traceability rows. Source files and run links were read directly from the public GitHub repository; status labels below reflect the API state at the time of this update.
+
+### 6.1 Current branch, PR and workflow evidence
+
+- Current integration branch head: `a10fb5a79ea6ac4781410b7e5d37a560116ed0c9`.
+- Parent source head: `e65518b883615508a0d777aca26f55ad26f71723`.
+- PR #4 remains open, draft, mergeable and unmerged; base is `main` at `ef63ee5d293373b8f8d3511c29ddd9bdf427a33f`.
+- Latest CI run: [52580836976](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/52580836976). Secret/private-key scan and Gitleaks/actionlint job: **passed**. Cloudflare gateway tests: **passed**. JVM/Robolectric, lint and debug APK job: **in progress** when checked.
+- Latest Android instrumentation run: [52580837136](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/52580837136), attempt 2. Emulator instrumentation was **in progress** when checked. Attempt 1 was cancelled; neither cancellation nor an unfinished rerun is a pass.
+- Latest CodeQL run: [52580836969](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/52580836969), attempt 2. Java/Kotlin analysis was **in progress**; JavaScript/TypeScript leg was **cancelled** when checked. Full CodeQL acceptance on this head is therefore not established.
+- The most recent fully verified source head remains `9261c95343b2f4d6612e27b4528ff01b89fb532d`, with CI [52384326792](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/52384326792), instrumentation [52384326737](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/52384326737), and CodeQL [52384326783](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/52384326783) all recorded successful. The earlier `4e729f7…` head likewise has successful CI, instrumentation and CodeQL records.
+
+### 6.2 Source change committed after the supplied update
+
+Commit [`a10fb5a79ea6ac4781410b7e5d37a560116ed0c9`](https://github.com/VuDube/AskDubeAndroid2.0/commit/a10fb5a79ea6ac4781410b7e5d37a560116ed0c9) changes:
+
+- `ForensicAuditEngine.kt`: both legislation and judgment extraction now call a common source-locator formatter rather than interpolating `p.${chunk.pageNumber}`.
+- An unavailable page is rendered as `page locator unavailable`, never `p.0`.
+- An unavailable extracted-block range is rendered as `extracted block locator unavailable`, never `block 0`.
+- `ForensicsAndCryptoTest.kt`: adds regression assertions for unknown page/block values and for a valid page/block range.
+
+This is a targeted provenance correction, not proof of full legal citation provenance. The new commit still requires all relevant current-head CI, emulator and CodeQL checks to complete successfully.
+
+### 6.3 Additional verified corrections and remaining evidence gaps
+
+The current source confirms these corrections relative to older audit rows:
+
+- Production Room database is schema v4 with Room 2.8.5 / SQLCipher Android 4.22.0 and a production FTS4-to-FTS5 migration path. This supersedes historical traceability rows that describe production as Room v2/FTS4.
+- Hilt is in the Gradle plugin/dependency set; `AskDubeApplication`, `MainActivity`, `AskDubeViewModel` and `AppModule` use Hilt annotations/bindings. This supersedes the historical row claiming Hilt is absent.
+- Matter deletion uses the authoritative matter-document query and a Room transaction for metadata removal; the earlier specific chunk-limit/zero-chunk enumeration defect is corrected. Durable crash/restart deletion-intent and external-copy cleanup acceptance remain open.
+- Forensic preflight validates matter existence, selected document existence, matter ownership and chunk ownership before writing the workflow. Stable run/finding IDs and invalid-date rejection are present. Full resumability, cryptographic original revalidation, financial accuracy and legal-practitioner review remain open.
+- PDFBox page-aware extraction and bounded OOXML ZIP/XML handling are present. OCR, complex Office fidelity, streaming extraction/index persistence and target-device memory validation remain open.
+- Cloud-drive list/upload/download/delete methods still return failure for the OAuth adapter. S3 still uses byte-array transfer contracts and lacks accepted multipart/resumable streaming. CloudSyncWorker deliberately fails closed pending portable key recovery and data-protection acceptance.
+- The exported Room schema setting is enabled, but no tracked `app/schemas` directory/schema JSON files were present in the inspected recursive repository tree. Committed schema history and reproducible migration fixtures remain an acceptance gap.
+
+### 6.4 Cactus runtime compatibility research
+
+The current app source still explicitly sets `CactusNativeBridge.isInferenceAdapterIntegrated = false`; the exact model descriptor revision, quantisation, URL, expected SHA-256 and size remain unresolved. No neural generation lifecycle is enabled.
+
+Upstream findings checked on 29 December 2026:
+
+- Cactus documentation describes building `libcactus_engine.so` for Android ARM64 and integrating the JNI declarations directly; see [Android Build](https://docs.cactuscompute.com/v2.2.1/android/) and [Kotlin bindings](https://docs.cactuscompute.com/v2.2.0/kotlin/).
+- The earlier official `cactus-kotlin` repository is archived/read-only; see [repository status](https://github.com/cactus-compute/cactus-kotlin).
+- Upstream issue [#795](https://github.com/cactus-compute/engine/issues/795) remains open and reports a model-weight tensor-format mismatch with the published `cactus-android:1.4.3-beta` AAR.
+- Cactus publishes explicit [runtime/weight compatibility guidance](https://github.com/cactus-compute/engine/blob/main/docs/compatibility.md): weight revisions must be paired with compatible engine versions.
+
+**Engineering decision:** do not add the older AAR or claim Qwen3 readiness based only on library presence. The remaining work is to select and pin a maintained engine source revision, build its Android ARM64 native library reproducibly, choose the matching Qwen3-0.6B weight revision/quantisation, verify the exact artifact and licence/hash, and demonstrate load/generate/stream/cancel/unload on the physical Redmi target.
+
+### 6.5 Live repository release posture
+
+- GitHub Releases endpoint returned **zero releases**.
+- `main` remains unprotected; its branch metadata reported `protected: false`. Repository rulesets endpoint returned an empty list.
+- PR #4 remains open/draft/unmerged; no merge or main-branch mutation was performed.
+- The release workflow requires protected `main`, successful push-event CI/instrumentation/CodeQL on the exact release commit, persistent owner-controlled signing identity, certificate fingerprint and a deployed HTTPS update manifest. No release signing secrets were inspected or changed.
+
+**Current release decision remains NO-GO.** A successful debug build is not a production-signed APK. Physical Redmi 15C testing, legal practitioner approval, owner-controlled credentials/configuration and completed release gates are still required.

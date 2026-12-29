@@ -1,5 +1,7 @@
 # AskDube implementation traceability and release-gate register
 
+> **Historical-baseline notice (29 December 2026):** This register was written against a 21 December 2026 source baseline. It is retained for traceability and must not be read as the current source status where entries conflict with the later live audit. The authoritative current position is `docs/audit/EXECUTION_STATUS_2026-12-29.md`, section 6, audited on branch head `a10fb5a79ea6ac4781410b7e5d37a560116ed0c9`. In particular, historical rows stating production FTS4/Room v2, no Hilt integration, chunk-limited matter deletion, or raw 256 KiB PDF inspection are superseded by the corrected source review recorded there. Rows that claim a workflow passed remain valid only for their stated historical commit/run, not for the current head.
+>
 **Latest audited integration head:** `e6b2788c4110ce203c26c3580774bdbee3c9658d`  
 **Assessment date:** 2026-12-21 (Africa/Johannesburg)  
 **Canonical working branch:** `codex/askdube-integration-2026-12-16`  
