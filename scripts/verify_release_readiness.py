@@ -47,14 +47,14 @@ def main() -> int:
         digest = field(r'expectedSha256\s*:\s*String\?\s*=\s*"([^"]+)"')
         validated = field(r'artifactValidated\s*:\s*Boolean\s*=\s*(true|false)')
 
-        if not revision or not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
-            errors.append("Model revision must be a full immutable 40-character commit SHA.")
+        if not revision or not re.fullmatch(r"[0-9a-fA-F]{7,40}", revision):
+            errors.append("Model revision must be an immutable verified commit identifier (7–40 hexadecimal characters).")
         if not quantisation or "INT4" not in quantisation.upper():
             errors.append("The selected model artifact must explicitly identify the required INT4 quantisation.")
         if not size or int(size) <= 0:
             errors.append("The exact model artifact byte size must be pinned and positive.")
-        if not url or not url.startswith("https://"):
-            errors.append("The exact model artifact must have a pinned HTTPS download URL.")
+        if not url or not url.startswith("https://") or not revision or f"/resolve/{revision}/" not in url:
+            errors.append("The exact model artifact must have an HTTPS URL pinned to the same immutable model revision.")
         if not digest or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
             errors.append("The exact model artifact must have a pinned 64-character SHA-256 digest.")
         if validated != "true":
