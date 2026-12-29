@@ -92,6 +92,7 @@ class AppUpdateManager(
         private const val READ_TIMEOUT_MS = 30_000
         private const val MAX_MANIFEST_BYTES = 32 * 1024L
         private const val MAX_APK_BYTES = 300L * 1024L * 1024L
+        private const val APK_MIME = "application/vnd.android.package-archive"
     }
 
     suspend fun checkForUpdate(): AppUpdateManifest? = withContext(Dispatchers.IO) {
