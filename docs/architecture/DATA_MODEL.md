@@ -1,11 +1,11 @@
-# AskDube Data Model (Room v2)
+# AskDube Data Model (Room schema v4)
 
-Database file: `askdube_workspace.db` (`AskDubeDatabase`, `version = 2`, `exportSchema = true`).
+Database file: `askdube_workspace.db` (`AskDubeDatabase`, `version = 4`, `exportSchema = true`).
 Upgrades from v1 via explicit `MIGRATION_1_2` preserving all existing v1 records.
 
-## Core Entities (26 total)
+## Core Entities (25 total)
 1. **Matters & Parties:** `MatterEntity`, `MatterPartyEntity`
-2. **Documents & Provenance:** `DocumentEntity`, `DocumentVersionEntity`, `DocumentChunkEntity`, `DocumentChunkFtsEntity` (`@Fts4`)
+2. **Documents & Provenance:** `DocumentEntity`, `DocumentVersionEntity`, `DocumentChunkEntity`, a separate external-content FTS5 virtual table synchronized with `document_chunks` by insert/update/delete triggers
 3. **Conversations:** `ConversationEntity`, `ChatMessageEntity`
 4. **Forensic Registers (Matter-Scoped):**
    - `ChronologyEventEntity`

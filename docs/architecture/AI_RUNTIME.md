@@ -18,7 +18,7 @@
 - The current branch does not bundle a verified Cactus native engine or Kotlin adapter.
 - The model revision, exact artifact format, quantisation, licence review, file size and SHA-256 are unresolved.
 - Model download remains fail-closed because the descriptor is not validated.
-- The current analysis path uses local FTS4 retrieval, prompt-injection screening and deterministic legal-structure rules. It is not neural generation.
+- The current analysis path uses local FTS5 retrieval, prompt-injection screening and deterministic legal-structure rules. It is not neural generation.
 - The 1.2 GB available-memory threshold is preliminary and has not been calibrated on the Redmi 15C.
 
 Do not change the adapter flag or report `READY` until actual model initialisation and a successful local completion have been demonstrated.

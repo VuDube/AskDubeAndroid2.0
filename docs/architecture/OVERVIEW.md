@@ -10,12 +10,12 @@
 
 ## 2. Package Boundaries
 - `com.askdube.core.common` — AppError taxonomy, DateTime formatting (ZAR via `BigDecimal`), DeviceTelemetry, ID generation.
-- `com.askdube.core.database` — Room v2 (`AskDubeDatabase`), 26 entities + FTS4 virtual table, 5 DAOs, explicit `MIGRATION_1_2`.
+- `com.askdube.core.database` — Room schema v4 (`AskDubeDatabase`), 25 entities + an external-content FTS5 index, 5 DAOs, explicit `MIGRATION_1_2`.
 - `com.askdube.core.datastore` — DataStore `UserPreferencesRepository` (lock timeout, offline flags, gateway URL, font scale, export format).
 - `com.askdube.core.security` — `KeystoreCryptoManager` (`AKD1` AES-256-GCM envelope), `BiometricLockManager`, `PasskeyCredentialManager`.
 - `com.askdube.core.prompts` — `SkillRegistry` loading versioned `assets/prompts/manifest.json`, system prompts, policies, JSON schemas, and 17 legal skills.
 - `com.askdube.core.documents` — SAF streaming ingestion, SHA-256 hashing, PDF/DOCX/XLSX/PPTX/RTF/CSV/HTML/TXT/Image extractors, manual OCR transcription.
-- `com.askdube.core.rag` — Matter-scoped SQLite FTS4 retrieval, verified citation resolver, prompt-injection sanitizer.
+- `com.askdube.core.rag` — Matter-scoped SQLite FTS5 retrieval, verified citation resolver, prompt-injection sanitizer.
 - `com.askdube.core.ai` — `LocalInferenceManager` lifecycle for `Qwen3-0.6B` / Cactus Compute JNI, explicit truthfulness guard when `libcactus.so` or artifact is absent.
 - `com.askdube.core.forensics` — 9-stage deterministic audit engine (`ForensicAuditEngine`).
 - `com.askdube.core.research` — PII redactor + Cloudflare Gateway / SAFLII fallback (`LegalResearchService`).
