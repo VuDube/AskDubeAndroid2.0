@@ -215,7 +215,7 @@ class LocalInferenceManager(
             ModelLifecycleState.DOWNLOAD_PAUSED ->
                 "Download paused at ${DateTimeUtils.formatBytes(partFile.length())}. Tap Resume to continue."
             else ->
-                "Qwen3-0.6B is not installed. Download is deliberately disabled until a Cactus-compatible ARM64 artifact, exact revision, licence, size and SHA-256 digest are validated. FTS5 retrieval and deterministic legal workflows remain available offline."
+                "Qwen3-0.6B is not installed. Its INT4 archive revision, size, licence and SHA-256 are pinned, but download remains deliberately disabled until Cactus Engine compatibility, safe archive extraction, the ARM64 JNI adapter and on-device load/generate/unload tests are validated. FTS5 retrieval and deterministic legal workflows remain available offline."
         }
 
         return InferenceStatusSnapshot(
