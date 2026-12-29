@@ -207,6 +207,7 @@ internal fun isValidS3Endpoint(endpoint: String): Boolean {
 internal fun encodeS3QueryValue(value: String): String =
     URLEncoder.encode(value, Charsets.UTF_8.name())
         .replace("+", "%20")
+        .replace("*", "%2A")
         .replace("%7E", "~")
 
 /** Accept only opaque object keys minted by AskDube; reject traversal and URL syntax. */
