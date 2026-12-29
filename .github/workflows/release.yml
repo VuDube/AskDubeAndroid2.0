@@ -88,6 +88,9 @@ jobs:
       - name: Run gateway tests
         run: node --experimental-strip-types --test backend/research-gateway/test/gateway.test.mjs
 
+      - name: Require verified Cactus/Qwen3 ARM64 runtime and pinned INT4 artifact
+        run: python3 scripts/verify_release_readiness.py
+
       - name: Validate release version and signing configuration
         id: release
         env:
