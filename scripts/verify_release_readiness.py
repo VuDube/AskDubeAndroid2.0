@@ -2,6 +2,8 @@
 """Fail-closed production gate for the exact local Cactus/Qwen3 Android runtime."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import struct
 import sys
@@ -10,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "app/src/main/java/com/askdube/core/ai/LocalInferenceEngine.kt"
 NATIVE = ROOT / "app/src/main/jniLibs/arm64-v8a/libcactus_engine.so"
+BUILD_METADATA = NATIVE.parent / "cactus-engine-build.json"
 
 
 def fail(message: str) -> None:
@@ -43,6 +46,7 @@ def main() -> int:
         revision = field(r'pinnedRevision\s*:\s*String\s*=\s*"([^"]+)"')
         quantisation = field(r'quantisation\s*:\s*String\s*=\s*"([^"]+)"')
         size = field(r'approxSizeBytes\s*:\s*Long\s*=\s*(\d+)')
+        weight_version = field(r'weightVersion\s*:\s*String\s*=\s*"([^"]+)"')
         url = field(r'defaultSourceUrl\s*:\s*String\s*=\s*"([^"]*)"')
         digest = field(r'expectedSha256\s*:\s*String\?\s*=\s*"([^"]+)"')
         validated = field(r'artifactValidated\s*:\s*Boolean\s*=\s*(true|false)')
@@ -59,6 +63,8 @@ def main() -> int:
             errors.append("The exact model artifact must have a pinned 64-character SHA-256 digest.")
         if validated != "true":
             errors.append("ModelDescriptor.artifactValidated must be true only after compatibility and integrity proof.")
+        if not weight_version or not re.fullmatch(r"\d+\.\d+", weight_version):
+            errors.append("The exact Cactus model weight version must be pinned (for example 1.14).")
 
     if not NATIVE.is_file() or NATIVE.stat().st_size < 1024:
         errors.append("The production ARM64 libcactus_engine.so is missing or implausibly small.")
@@ -68,6 +74,38 @@ def main() -> int:
             errors.append("libcactus_engine.so is not a valid ELF shared library.")
         elif header[4] != 2 or struct.unpack("<H", header[18:20])[0] != 183:
             errors.append("libcactus_engine.so must be ELF64 AArch64 (EM_AARCH64=183).")
+
+    if not BUILD_METADATA.is_file():
+        errors.append("Pinned Cactus engine build metadata is missing beside libcactus_engine.so.")
+    else:
+        try:
+            metadata = json.loads(BUILD_METADATA.read_text(encoding="utf-8"))
+            runtime_version = metadata.get("engineVersion", "")
+            source_commit = metadata.get("sourceCommit", "")
+            build_command = metadata.get("buildCommand", "")
+            abi = metadata.get("abi", "")
+            library_sha = metadata.get("librarySha256", "")
+            if not re.fullmatch(r"\d+\.\d+\.\d+", runtime_version):
+                errors.append("Cactus engineVersion must be pinned as exact semantic version X.Y.Z.")
+            elif descriptor and weight_version:
+                runtime_parts = tuple(int(part) for part in runtime_version.split("."))
+                weight_parts = tuple(int(part) for part in weight_version.split(".")) + (0,)
+                if runtime_parts < weight_parts:
+                    errors.append("Cactus runtime version is older than the pinned Hugging Face weight version.")
+            if not re.fullmatch(r"[0-9a-fA-F]{40}", source_commit):
+                errors.append("Cactus sourceCommit must be a full 40-character Git commit SHA.")
+            if build_command != "cactus build --android":
+                errors.append("Cactus native library must be built using the documented Android build command.")
+            if abi != "arm64-v8a":
+                errors.append("Cactus build metadata ABI must be arm64-v8a.")
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", library_sha):
+                errors.append("Cactus build metadata must include the native library SHA-256.")
+            elif NATIVE.is_file():
+                actual_library_sha = hashlib.sha256(NATIVE.read_bytes()).hexdigest()
+                if actual_library_sha.lower() != library_sha.lower():
+                    errors.append("Cactus build metadata SHA-256 does not match libcactus_engine.so.")
+        except (OSError, json.JSONDecodeError, TypeError) as exc:
+            errors.append(f"Cactus engine build metadata is invalid: {exc}")
 
     if errors:
         for error in errors:
