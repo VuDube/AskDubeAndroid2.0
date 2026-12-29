@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.askDubeDataStore: DataStore<Preferences> by preferencesDataStore(name = "askdube_preferences")
@@ -120,6 +121,10 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setOfflineOnlyMode(enabled: Boolean) {
         context.askDubeDataStore.edit { it[Keys.OFFLINE_ONLY_MODE] = enabled }
     }
+
+    /** Reads the persisted setting at the point of use; callers must not rely on stale UI state. */
+    suspend fun isOfflineOnlyModeEnabled(): Boolean =
+        context.askDubeDataStore.data.first()[Keys.OFFLINE_ONLY_MODE] ?: false
 
     suspend fun setResearchGatewayUrl(url: String) {
         context.askDubeDataStore.edit { it[Keys.RESEARCH_GATEWAY_URL] = url.trim() }

@@ -1,5 +1,28 @@
 import type { GatewaySearchHit } from "./brave.ts";
 
+async function readHtmlLimited(response: Response, maxBytes: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let receivedBytes = 0;
+  let html = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      receivedBytes += value.byteLength;
+      if (receivedBytes > maxBytes) {
+        await reader.cancel("SAFLII search response size limit exceeded.");
+        return "";
+      }
+      html += decoder.decode(value, { stream: true });
+    }
+    return html + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function isAllowedOfficialHost(rawUrl: string, allowListCsv: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -28,10 +51,14 @@ export async function searchSafliiPortal(
     const res = await fetchFn(target, {
       method: "GET",
       headers: { "User-Agent": "AskDube-Gateway/1.1" },
+      redirect: "manual",
       signal: controller.signal,
     });
-    if (!res.ok) return [];
-    const html = (await res.text()).slice(0, 40_000);
+    if (!res.ok || (res.status >= 300 && res.status < 400)) return [];
+    const declaredLength = Number(res.headers.get("Content-Length") ?? 0);
+    if (Number.isFinite(declaredLength) && declaredLength > 40_000) return [];
+    const html = await readHtmlLimited(res, 40_000);
+    if (!html) return [];
     const hits: GatewaySearchHit[] = [];
     const linkRe = /<a[^>]+href="([^"]+)"[^>]*>([^<]{8,140})<\/a>/gi;
     let m: RegExpExecArray | null;

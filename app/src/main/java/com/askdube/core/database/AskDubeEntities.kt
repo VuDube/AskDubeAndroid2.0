@@ -2,7 +2,6 @@ package com.askdube.core.database
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
-import androidx.room.Fts4
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -132,13 +131,6 @@ data class DocumentChunkEntity(
     val sha256Hash: String,
     val ocrDerived: Boolean,
     val createdAt: Long
-)
-
-@Fts4(contentEntity = DocumentChunkEntity::class)
-@Entity(tableName = "document_chunks_fts")
-data class DocumentChunkFtsEntity(
-    val headingPath: String,
-    val content: String
 )
 
 @Entity(

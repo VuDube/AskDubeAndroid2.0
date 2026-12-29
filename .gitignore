@@ -15,7 +15,6 @@ local.properties
 
 # Signing secrets & private key material (NEVER commit release keys)
 *.keystore
-!debug.keystore
 *.jks
 *.p12
 *.pem

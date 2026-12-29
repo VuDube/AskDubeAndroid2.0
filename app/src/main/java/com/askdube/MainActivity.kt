@@ -1,18 +1,30 @@
 package com.askdube
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
@@ -25,9 +37,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import dagger.hilt.android.AndroidEntryPoint
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -41,6 +57,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.askdube.core.database.MatterStatus
 import com.askdube.core.security.BiometricLockManager
+import com.askdube.core.security.BiometricCapability
 import com.askdube.ui.navigation.AskDubeRoute
 import com.askdube.ui.navigation.TopLevelDestination
 import com.askdube.ui.screens.AppLockOverlayScreen
@@ -64,25 +81,100 @@ import com.askdube.ui.screens.WorkflowsScreen
 import com.askdube.ui.theme.AskDubeTheme
 import com.askdube.ui.theme.PrimaryNavy
 
+private fun runAfterCloudReauthentication(
+    activity: FragmentActivity,
+    action: () -> Unit
+) {
+    if (BiometricLockManager.checkCapability(activity) != BiometricCapability.AVAILABLE) {
+        Toast.makeText(
+            activity,
+            "Set up a strong biometric or device screen lock before accessing cloud-provider credentials.",
+            Toast.LENGTH_LONG
+        ).show()
+        return
+    }
+    BiometricLockManager.authenticate(
+        activity = activity,
+        title = "Confirm cloud-provider access",
+        subtitle = "Authenticate before viewing, saving or testing provider credentials.",
+        onSuccess = action,
+        onError = { message ->
+            Toast.makeText(activity, "Cloud-provider action cancelled: $message", Toast.LENGTH_LONG).show()
+        }
+    )
+}
+
+@AndroidEntryPoint
 class MainActivity : FragmentActivity() {
     private val viewModel: AskDubeViewModel by viewModels()
+    private var pendingUpdateVersionCode: Int? = null
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        val app = application as AskDubeApplication
+        pendingUpdateVersionCode = intent
+            ?.takeIf { it.action == com.askdube.core.update.AppUpdateManager.ACTION_UPDATE_NOW }
+            ?.getIntExtra(com.askdube.core.update.AppUpdateManager.EXTRA_VERSION_CODE, 0)
+            ?.takeIf { it > 0 }
         enableEdgeToEdge()
-        splashScreen.setKeepOnScreenCondition { !viewModel.isAppReady.value }
+        splashScreen.setKeepOnScreenCondition { false }
 
         setContent {
+            val startupState by app.startupState.collectAsStateWithLifecycle()
+            LaunchedEffect(startupState) {
+                if (startupState is AskDubeStartupState.Ready) viewModel.onAppForegrounded()
+            }
+            if (startupState is AskDubeStartupState.Ready) {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
             val telemetry by viewModel.deviceTelemetry.collectAsStateWithLifecycle()
             val keystoreStatus by viewModel.keystoreStatus.collectAsStateWithLifecycle()
             val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
             val inferenceStatus by viewModel.inferenceStatus.collectAsStateWithLifecycle()
+            val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+            val isUpdateInstalling by viewModel.isUpdateInstalling.collectAsStateWithLifecycle()
             val windowSizeClass = calculateWindowSizeClass(this)
             val isExpandedWidth = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded
+
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { }
+
+            LaunchedEffect(prefs.onboardingCompleted, isLocked) {
+                if (prefs.onboardingCompleted && !isLocked) {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        val updatePrefs = getSharedPreferences(
+                            com.askdube.core.update.AppUpdateManager.UPDATE_PREFERENCES_NAME,
+                            MODE_PRIVATE
+                        )
+                        val alreadyAsked = updatePrefs.getBoolean(
+                            com.askdube.core.update.AppUpdateManager.NOTIFICATION_PERMISSION_REQUESTED_KEY,
+                            false
+                        )
+                        val permissionGranted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (BuildConfig.UPDATE_MANIFEST_URL.isNotBlank() && !alreadyAsked && !permissionGranted) {
+                            updatePrefs.edit().putBoolean(
+                                com.askdube.core.update.AppUpdateManager.NOTIFICATION_PERMISSION_REQUESTED_KEY,
+                                true
+                            ).apply()
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+
+                    val requestedVersion = pendingUpdateVersionCode
+                    if (requestedVersion != null) {
+                        pendingUpdateVersionCode = null
+                        viewModel.installLatestUpdate(requestedVersion)
+                    } else {
+                        viewModel.checkForAppUpdate()
+                    }
+                }
+            }
 
             var lockError by remember { mutableStateOf<String?>(null) }
 
@@ -142,6 +234,116 @@ class MainActivity : FragmentActivity() {
                         )
                     }
                 }
+
+                val update = availableUpdate
+                if (update != null && prefs.onboardingCompleted && !isLocked) {
+                    AlertDialog(
+                        onDismissRequest = viewModel::dismissAppUpdate,
+                        title = { Text("AskDube ${update.versionName} is available") },
+                        text = {
+                            Text(
+                                buildString {
+                                    append("A new version of AskDube is ready to install.")
+                                    if (update.releaseNotes.isNotBlank()) {
+                                        append("\\n\\nWhat's new:\\n")
+                                        append(update.releaseNotes)
+                                    }
+                                }
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = viewModel::installAppUpdate,
+                                enabled = !isUpdateInstalling
+                            ) {
+                                if (isUpdateInstalling) {
+                                    CircularProgressIndicator()
+                                } else {
+                                    Text("Update now")
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = viewModel::dismissAppUpdate) {
+                                Text("Update later")
+                            }
+                        }
+                    )
+                }
+            }
+            } else {
+                AskDubeTheme {
+                    when (val state = startupState) {
+                        AskDubeStartupState.Initializing -> AskDubeStartupScreen()
+                        AskDubeStartupState.Ready -> Unit
+                        is AskDubeStartupState.Failed -> AskDubeStartupFailureScreen(
+                            message = state.userMessage,
+                            onRetry = app::retryInitialization
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == com.askdube.core.update.AppUpdateManager.ACTION_UPDATE_NOW) {
+            val versionCode = intent.getIntExtra(
+                com.askdube.core.update.AppUpdateManager.EXTRA_VERSION_CODE,
+                0
+            )
+            if (versionCode > 0) {
+                val app = application as AskDubeApplication
+                if (app.startupState.value !is AskDubeStartupState.Ready || viewModel.isLocked.value) {
+                    pendingUpdateVersionCode = versionCode
+                } else {
+                    viewModel.installLatestUpdate(versionCode)
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun AskDubeStartupScreen() {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            CircularProgressIndicator()
+            Text("Securing your local workspace…", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "AskDube is opening the encrypted matter database. Your legal documents remain on this device.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+}
+
+@Composable
+private fun AskDubeStartupFailureScreen(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text("Local workspace unavailable", style = MaterialTheme.typography.titleLarge)
+            Text(message, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onRetry) {
+                Text("Retry")
             }
         }
     }
@@ -640,10 +842,22 @@ private fun AppNavHost(
                 syncJobs = syncJobs,
                 unresolvedConflicts = unresolvedConflicts,
                 onBack = { navController.popBackStack() },
-                onConfigureS3 = viewModel::configureS3Full,
-                onVerifyS3 = viewModel::verifyS3Connection,
+                onConfigureS3 = { provider, endpoint, region, bucket, accessKey, secretKey ->
+                    runAfterCloudReauthentication(activity) {
+                        viewModel.configureS3Full(provider, endpoint, region, bucket, accessKey, secretKey)
+                    }
+                },
+                onVerifyS3 = { provider ->
+                    runAfterCloudReauthentication(activity) {
+                        viewModel.verifyS3Connection(provider)
+                    }
+                },
                 onConfigureOAuth = viewModel::configureOAuthClientId,
-                onDisconnect = viewModel::disconnectCloudProvider,
+                onDisconnect = { provider ->
+                    runAfterCloudReauthentication(activity) {
+                        viewModel.disconnectCloudProvider(provider)
+                    }
+                },
                 onToggleWifiOnly = viewModel::toggleProviderWifiOnly,
                 onResolveConflict = viewModel::resolveSyncConflict
             )

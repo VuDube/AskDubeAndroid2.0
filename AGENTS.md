@@ -47,8 +47,8 @@ The following requirements are mandatory.
 
 ### 2.1 Preserve the product specification
 
-- Implement the product described in `PRODUCT_BRIEF.md` and this directive.
-- Treat `PRODUCT_BRIEF.md` as the product requirements baseline.
+- Implement the product described in `AskDube_PRODUCT_BRIEF.md` and this directive.
+- Treat `AskDube_PRODUCT_BRIEF.md` as the product requirements baseline.
 - Treat this `AGENTS.md` as the engineering, implementation, security and quality-control authority.
 - Where a conflict exists, do not silently choose an interpretation. Identify the conflict, explain its impact and adopt the safer interpretation pending an explicit decision.
 - Do not omit a feature merely because it requires more engineering.
@@ -142,7 +142,7 @@ Before modifying any files:
 
 1. Inspect the entire repository tree.
 2. Read the existing `README.md`.
-3. Read the existing `PRODUCT_BRIEF.md`, if present.
+3. Read the existing `AskDube_PRODUCT_BRIEF.md`, if present.
 4. Read the existing `AGENTS.md`, if present.
 5. Inspect build files and dependency versions.
 6. Inspect existing source code, assets, prompts and configuration.
@@ -397,7 +397,7 @@ Use a modular structure similar to:
 ```text
 AskDube/
 ├── AGENTS.md
-├── PRODUCT_BRIEF.md
+├── AskDube_PRODUCT_BRIEF.md
 ├── README.md
 ├── settings.gradle.kts
 ├── build.gradle.kts
@@ -2349,7 +2349,7 @@ Maintain:
 
 ```text
 README.md
-PRODUCT_BRIEF.md
+AskDube_PRODUCT_BRIEF.md
 AGENTS.md
 docs/
 ├── architecture/

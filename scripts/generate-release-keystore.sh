@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 # AskDube Automated Release Keystore Generator
 # Generates a single persistent PKCS12 4096-bit RSA release keystore for
@@ -20,7 +21,7 @@ if [[ -f "${KEYSTORE_FILE}" ]]; then
   exit 1
 fi
 
-KEYSTORE_PASS="${RELEASE_KEYSTORE_PASSWORD:-$(openssl rand -base64 32 | tr -d '/+=' | head -c 32)}"
+KEYSTORE_PASS="${RELEASE_KEYSTORE_PASSWORD:-$(openssl rand -hex 24)}"
 KEY_PASS="${RELEASE_KEY_PASSWORD:-${KEYSTORE_PASS}}"
 
 keytool -genkeypair \
