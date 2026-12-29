@@ -1,0 +1,66 @@
+# AskDube remediation execution record — 29 December 2026
+
+## Purpose and control
+
+This record tracks remediation work initiated from the 29 December 2026 forensic audit. The work is isolated on `codex/askdube-remediation-2026-12-29`, branched from integration PR #4 head `175b64169989b1261c70cae6926a14440d4d1fb0`. It does not modify `main`, merge PR #4, change repository visibility, alter signing secrets, deploy Cloudflare, or publish a release.
+
+The controlling product specifications remain `AGENTS.md`, `AskDube_PRODUCT_BRIEF.md`, and `FRONTEND_UI_UX_PRODUCT_BRIEF.md`.
+
+## Fresh baseline verification
+
+Repository: `VuDube/AskDubeAndroid2.0` (public; connected GitHub permission reports admin/maintain/push).
+
+Integration PR: #4, open, draft, unmerged; base `main`; head `175b64169989b1261c70cae6926a14440d4d1fb0`.
+
+The exact PR-head workflow records were re-read:
+
+| Workflow | Run ID | Result | What it establishes |
+|---|---:|---|---|
+| AskDube CI | 52582093432 | **Success** | Gateway unit/safety tests, secret/private-key pattern scan, full-history Gitleaks, actionlint, JVM/Robolectric tests, Android lint, debug APK assembly and SHA-256 computation completed successfully. |
+| Android Native Instrumentation Tests | 52582093463 | **Success** | SQLCipher/Room instrumentation completed on the configured Android emulator. This is not a Redmi 15C physical-device result. |
+| CodeQL Security Analysis | 52582093457 | **Success** | Java/Kotlin and JavaScript/TypeScript analysis jobs completed successfully. A successful analysis workflow is not equivalent to zero open security alerts or an approved alert disposition. |
+
+These are pull-request event runs, not release-event runs on a protected `main` commit. They do not authorize production signing or release.
+
+## Confirmed implementation posture
+
+- Production Room schema v4, Room 2.8.5, SQLCipher Android 4.22.0 and FTS5 migration are present in the integration code.
+- Native Cactus/Qwen3 inference remains disabled: `CactusNativeBridge.isInferenceAdapterIntegrated` is false. The deterministic retrieval/structured response must not be represented as neural generation.
+- Passkey verification remains fail-closed and incomplete.
+- Drive, OneDrive/SharePoint and Dropbox operations remain incomplete. S3 transfer still lacks accepted bounded-memory multipart/resumable operation.
+- The research gateway remains default-deny until authenticated identity and deployment are completed.
+- Portable vault-key recovery, global network-egress proof, full legal corpus/practitioner acceptance, and durable crash/restart recovery remain release blockers.
+- The update manager performs HTTPS endpoint restrictions, redirect refusal, bounded download, size and SHA-256 verification, package/version checks, and signing-certificate pinning before handing the APK to Android's installer. This source-level defence does not by itself resolve the reported CodeQL alert; the alert must be re-read and adjudicated against the exact current source and analyzer result.
+
+## Remediation work completed in this execution
+
+1. Re-checked repository metadata and PR #4 state.
+2. Re-checked the exact current PR-head CI, instrumentation and CodeQL run records and their individual jobs.
+3. Created this isolated remediation branch from the verified PR #4 head.
+4. Preserved `main`, the existing integration branch, release signing identity and owner-controlled deployment settings.
+
+No claim is made that any P0 product capability has been newly implemented by this documentation/control-plane pass.
+
+## Acceptance-gate register
+
+| Gate | Current state | Evidence required to close |
+|---|---|---|
+| Current PR-head automated CI | **Pass** | Fresh all-green required workflows on the final candidate SHA. |
+| SQLCipher/Room emulator instrumentation | **Pass** | Additional preserved-data migration, interruption/recovery and corruption tests; exact final-SHA run. |
+| CodeQL workflow execution | **Pass** | Read and resolve the actual open security alert(s); exact final-SHA analysis. |
+| Production Cactus/Qwen3 ARM64 inference | **Blocked** | Pinned compatible engine/weight pair, licence and SHA-256 verification, reproducible native build, real load/generate/stream/cancel/unload tests. |
+| Redmi 15C 4 GB acceptance | **Blocked** | Physical Xiaomi Redmi 15C 4G test record with ABI, OS/build, PSS/native heap, latency, thermal and process-death evidence. |
+| South African legal correctness | **Blocked** | Versioned authoritative corpus, pinpoint/original-source verification and practitioner-signed benchmark results. |
+| Forensic workflow completeness | **Blocked** | Resumability/recovery tests, evidence-to-issue coverage, financial reconciliation and civil/criminal golden-corpus review. |
+| Ingestion/export interoperability | **Blocked** | Representative OCR/Office corpus, bounded-memory measurements and LibreOffice/Microsoft Office open/render comparisons. |
+| Portable key recovery | **Blocked** | Threat-modelled recovery/rotation/revocation design and second-device restore tests. |
+| Global offline/privacy boundary | **Blocked** | Complete egress inventory and packet-level offline-mode tests; reviewed data minimisation/anonymisation controls. |
+| Passkeys | **Blocked** | Production WebAuthn relying-party implementation and negative/positive protocol tests. |
+| Cloud drive providers | **Blocked** | Live OAuth lifecycle and list/upload/download/delete/revoke/conflict tests for each named provider. |
+| Authenticated research gateway | **Blocked** | Authenticated identity, durable/distributed rate limiting, deployment evidence and live provider tests. |
+| APK signing/release | **Blocked** | Protected main, exact-SHA push-event checks, owner-configured persistent signing identity and pinned certificate, HTTPS update manifest, signed APK verification and GitHub Release publication. |
+| User acceptance | **Blocked** | Explicit product-owner and practitioner acceptance; physical-device evidence. |
+
+## Release decision
+
+**NO-GO.** No production APK is approved or published by this execution. A debug APK and green PR workflows are not production release evidence. Do not bypass the release workflow, invent signing inputs, rotate existing keys, enable incomplete cloud/passkey/gateway features, or mark blocked gates as passed.
