@@ -24,14 +24,14 @@ def main() -> int:
     else:
         source = SOURCE.read_text(encoding="utf-8")
 
-    bridge = re.search(r"object\\s+CactusNativeBridge\\s*\\{(?P<body>.*?)\\n\\}", source, re.S)
+    bridge = re.search(r"object\s+CactusNativeBridge\s*\{(?P<body>.*?)\n\}", source, re.S)
     if not bridge or not re.search(
-        r"const\\s+val\\s+isInferenceAdapterIntegrated\\s*:\\s*Boolean\\s*=\\s*true\\b",
+        r"const\s+val\s+isInferenceAdapterIntegrated\s*:\s*Boolean\s*=\s*true\b",
         bridge.group("body") if bridge else "",
     ):
         errors.append("CactusNativeBridge must contain a reviewed, integrated adapter flag set to true.")
 
-    descriptor = re.search(r"data\\s+class\\s+ModelDescriptor\\s*\\((?P<body>.*?)\\n\\)", source, re.S)
+    descriptor = re.search(r"data\s+class\s+ModelDescriptor\s*\((?P<body>.*?)\n\)", source, re.S)
     body = descriptor.group("body") if descriptor else ""
     if not descriptor:
         errors.append("ModelDescriptor declaration was not found.")
@@ -40,12 +40,12 @@ def main() -> int:
             match = re.search(pattern, body)
             return match.group(1) if match else None
 
-        revision = field(r'pinnedRevision\\s*:\\s*String\\s*=\\s*"([^"]+)"')
-        quantisation = field(r'quantisation\\s*:\\s*String\\s*=\\s*"([^"]+)"')
-        size = field(r'approxSizeBytes\\s*:\\s*Long\\s*=\\s*(\\d+)')
-        url = field(r'defaultSourceUrl\\s*:\\s*String\\s*=\\s*"([^"]*)"')
-        digest = field(r'expectedSha256\\s*:\\s*String\\?\\s*=\\s*"([^"]+)"')
-        validated = field(r'artifactValidated\\s*:\\s*Boolean\\s*=\\s*(true|false)')
+        revision = field(r'pinnedRevision\s*:\s*String\s*=\s*"([^"]+)"')
+        quantisation = field(r'quantisation\s*:\s*String\s*=\s*"([^"]+)"')
+        size = field(r'approxSizeBytes\s*:\s*Long\s*=\s*(\d+)')
+        url = field(r'defaultSourceUrl\s*:\s*String\s*=\s*"([^"]*)"')
+        digest = field(r'expectedSha256\s*:\s*String\?\s*=\s*"([^"]+)"')
+        validated = field(r'artifactValidated\s*:\s*Boolean\s*=\s*(true|false)')
 
         if not revision or not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
             errors.append("Model revision must be a full immutable 40-character commit SHA.")
@@ -64,7 +64,7 @@ def main() -> int:
         errors.append("The production ARM64 libcactus_engine.so is missing or implausibly small.")
     else:
         header = NATIVE.read_bytes()[:20]
-        if len(header) < 20 or header[:4] != b"\\x7fELF":
+        if len(header) < 20 or header[:4] != b"\x7fELF":
             errors.append("libcactus_engine.so is not a valid ELF shared library.")
         elif header[4] != 2 or struct.unpack("<H", header[18:20])[0] != 183:
             errors.append("libcactus_engine.so must be ELF64 AArch64 (EM_AARCH64=183).")
