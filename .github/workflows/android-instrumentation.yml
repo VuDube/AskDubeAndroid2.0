@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, codex/askdube-integration-2026-12-16]
     paths:
       - "app/src/main/**"
       - "app/src/androidTest/**"
