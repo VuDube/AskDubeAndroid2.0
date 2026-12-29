@@ -111,7 +111,7 @@ This section is the authoritative live update for the source state checked on 29
 
 ### 6.1 Current branch, PR and workflow evidence
 
-- Current integration branch head: `a10fb5a79ea6ac4781410b7e5d37a560116ed0c9`.
+- Latest app-code commit reviewed: `a10fb5a79ea6ac4781410b7e5d37a560116ed0c9`. The later PR head `4f3f717c35d26af73a4d96512e3e4bf30bfdb7f5` is an audit-documentation-only commit; the app source is unchanged from `a10fb5a`.
 - Parent source head: `e65518b883615508a0d777aca26f55ad26f71723`.
 - PR #4 remains open, draft, mergeable and unmerged; base is `main` at `ef63ee5d293373b8f8d3511c29ddd9bdf427a33f`.
 - Latest CI run: [52580836976](https://github.com/VuDube/AskDubeAndroid2.0/actions/runs/52580836976). Secret/private-key scan and Gitleaks/actionlint job: **passed**. Cloudflare gateway tests: **passed**. JVM/Robolectric, lint and debug APK job: **in progress** when checked.
