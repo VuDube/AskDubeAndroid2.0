@@ -361,7 +361,7 @@ fun OnboardingFlowScreen(
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, tint = PrimaryNavy)
                                     Text("Workspace Ready", fontWeight = FontWeight.SemiBold)
                                 }
-                                Text("You can enter AskDube immediately. Local matters, document FTS4 search, forensic extraction, and legal drafting work offline right away.", style = MaterialTheme.typography.bodySmall)
+                                Text("You can enter AskDube immediately. Local matters, document FTS5 search, forensic extraction, and legal drafting work offline right away.", style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         Row(

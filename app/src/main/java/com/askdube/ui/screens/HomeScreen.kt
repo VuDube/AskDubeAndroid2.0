@@ -295,7 +295,7 @@ fun HomeScreen(
                 item {
                     EmptyStateCard(
                         title = "Start Your Legal Workspace",
-                        description = "Create a confidential matter or import pleadings, contracts, and statements to begin local FTS4 indexing and forensic analysis.",
+                        description = "Create a confidential matter or import pleadings, contracts, and statements to begin local FTS5 indexing and forensic analysis.",
                         primaryActionLabel = "Create First Matter",
                         onPrimaryAction = onNavigateNewMatter,
                         secondaryActionLabel = "Import Documents",

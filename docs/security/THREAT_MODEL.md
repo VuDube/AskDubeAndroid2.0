@@ -9,7 +9,7 @@
 ## 2. Primary Threats & Mitigations
 | Threat | Mitigation |
 |---|---|
-| Confidential client files sent to external AI | No external LLM inference call is implemented. Current responses use deterministic rules and local FTS4 retrieval; Qwen3/Cactus neural inference is not integrated. Online research can send short user-approved queries to external search providers after a limited regex PII guard; this is not comprehensive de-identification. |
+| Confidential client files sent to external AI | No external LLM inference call is implemented. Current responses use deterministic rules and local FTS5 retrieval; Qwen3/Cactus neural inference is not integrated. Online research can send short user-approved queries to external search providers after a limited regex PII guard; this is not comprehensive de-identification. |
 | Cross-matter data leakage in chat or audits | SQLite queries filter by `matterId`; `setActiveMatter()` clears selected source IDs. Query and audit isolation still require adversarial multi-matter instrumentation tests. |
 | Public gateway abuse / provider-key consumption | Research routes return HTTP 503 unless `RESEARCH_GATEWAY_ENABLED=true`, then HTTP 401 because the production authorizer is default-deny. Do not replace that authorizer until authenticated client identity and distributed rate limiting are implemented; the current in-memory rate limiter is isolate-local and is not a security boundary. |
 | Malicious prompt injection inside adversary PDFs/DOCX | `PromptInjectionSanitizer` detects override imperatives and isolates chunk text as untrusted source evidence. |

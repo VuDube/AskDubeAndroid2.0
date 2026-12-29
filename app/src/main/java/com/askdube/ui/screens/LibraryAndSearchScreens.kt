@@ -425,7 +425,7 @@ fun LibraryScreen(
         ModalBottomSheet(onDismissRequest = { docForOcrEntry = null }) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Manual OCR / Transcription for ${doc.fileName}", style = MaterialTheme.typography.titleMedium)
-                Text("Transcribed text will be indexed into FTS4 with explicit OCR-derived provenance.", style = MaterialTheme.typography.bodySmall)
+                Text("Transcribed text will be indexed into FTS5 with explicit OCR-derived provenance.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(transcript, { transcript = it }, label = { Text("Enter scanned page transcription") }, minLines = 6, maxLines = 12, modifier = Modifier.fillMaxWidth())
                 PrimaryNavyButton("Index Transcription", {
                     if (transcript.isNotBlank()) {
@@ -494,7 +494,7 @@ fun LibraryScreen(
     docPendingDelete?.let { doc ->
         ConfirmationDialog(
             title = "Delete Local Document Record?",
-            message = "This removes '${doc.fileName}', its local copy, and its FTS4 index chunks from AskDube. Any remote original in cloud storage or Android Downloads is unaffected.",
+            message = "This removes '${doc.fileName}', its local copy, and its FTS5 index chunks from AskDube. Any remote original in cloud storage or Android Downloads is unaffected.",
             confirmLabel = "Delete Local Copy",
             isDestructive = true,
             onConfirm = {

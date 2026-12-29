@@ -623,7 +623,7 @@ fun ModelManagementScreen(
     if (showRemoveConfirm) {
         ConfirmationDialog(
             title = "Remove Local Model Artifact?",
-            message = "This deletes the local Qwen3-0.6B file from device storage. Local FTS4 document retrieval and forensic scans remain functional.",
+            message = "This deletes the local Qwen3-0.6B file from device storage. Local FTS5 document retrieval and forensic scans remain functional.",
             confirmLabel = "Remove Model",
             isDestructive = true,
             onConfirm = { onRemoveModel(); showRemoveConfirm = false },

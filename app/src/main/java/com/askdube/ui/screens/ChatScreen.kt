@@ -250,7 +250,7 @@ fun ChatScreen(
                             label = if (inferenceStatus.cactusNativeLoaded && inferenceStatus.artifactPresentOnDisk) {
                                 "Cactus Qwen3-0.6B Ready"
                             } else {
-                                "Local FTS4 + SA Rules Engine"
+                                "Local FTS5 + structured offline workflow"
                             },
                             tone = if (inferenceStatus.cactusNativeLoaded) BadgeTone.SUCCESS else BadgeTone.INFO
                         )
