@@ -247,12 +247,16 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         StatusBadge(
-                            label = if (inferenceStatus.cactusNativeLoaded && inferenceStatus.artifactPresentOnDisk) {
+                            label = if (inferenceStatus.lifecycleState == ModelLifecycleState.READY) {
                                 "Cactus Qwen3-0.6B Ready"
                             } else {
                                 "Local FTS5 + structured offline workflow"
                             },
-                            tone = if (inferenceStatus.cactusNativeLoaded) BadgeTone.SUCCESS else BadgeTone.INFO
+                            tone = if (inferenceStatus.lifecycleState == ModelLifecycleState.READY) {
+                                BadgeTone.SUCCESS
+                            } else {
+                                BadgeTone.INFO
+                            }
                         )
                         TextButton(
                             onClick = { showSourceSelectorSheet = true },
