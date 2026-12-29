@@ -36,10 +36,21 @@ These are pull-request event runs, not release-event runs on a protected `main` 
 
 1. Re-checked repository metadata and PR #4 state.
 2. Re-checked the exact current PR-head CI, instrumentation and CodeQL run records and their individual jobs.
-3. Created this isolated remediation branch from the verified PR #4 head.
-4. Preserved `main`, the existing integration branch, release signing identity and owner-controlled deployment settings.
+3. Created an isolated remediation branch from the verified remediation-record commit, whose parent is the integration PR #4 head.
+4. Replaced the APK `Intent.ACTION_VIEW` hand-off with Android `PackageInstaller.Session`: the verified APK is streamed from app-private storage into the installer session, re-hashed during staging, and committed through an explicit, non-exported status receiver. The receiver launches Android's pending user-confirmation UI when requested. APK size, SHA-256, package ID, version and pinned signer checks remain in place.
+5. Registered the private PackageInstaller status receiver in the app manifest.
+6. Expanded CI, instrumentation and CodeQL pull-request branch filters so the remediation PR targeting the integration branch can receive the same automated checks.
+7. Added a release gate that refuses signing while any open High/Critical code-scanning alert exists. This is distinct from checking whether the CodeQL workflow itself completed.
+8. Corrected Cloudflare deployment configuration so `CLOUDFLARE_ACCOUNT_ID` is consumed as a GitHub Actions variable, while `CLOUDFLARE_API_TOKEN` remains a repository secret.
+9. Explicitly set `RESEARCH_GATEWAY_ENABLED = "false"` in Wrangler configuration.
+10. Added `docs/deployment/CLOUDFLARE_GATEWAY_CREDENTIALS.md` documenting exact deployment credential names, scopes and storage locations.
+11. Preserved `main`, PR #4, the existing integration branch, production signing identity and owner-controlled deployment settings.
 
-No claim is made that any P0 product capability has been newly implemented by this documentation/control-plane pass.
+### Cactus/Qwen3 runtime compatibility finding
+
+No native Cactus library or model was added in this pass. Current upstream evidence documents Android ARM64 builds via `cactus build --android` and Kotlin/JNI bindings, but the Cactus upstream issue #795 remains open and reports that the published Android AAR 1.4.3-beta cannot load the published Cactus model weight format; the issue also reports that engine v2.1.0 source did not yet read the relevant tensor flags. The current Qwen3-0.6B model repository is updated beyond the issue's original model version, but no authoritative compatibility proof was found tying a specific Android runtime build to the exact currently published Qwen3-0.6B INT4 weights. Therefore, selecting an AAR, pinning a model revision, or declaring the adapter integrated would be an unsupported assumption. The correct next step is an upstream-version-pinned Android ARM64 compatibility proof on the actual Redmi 15C, followed by JNI integration only after load/generate/unload tests pass. The existing runtime truthfulness guard remains disabled.
+
+No claim is made that the PackageInstaller remediation, model runtime, or new workflow changes have passed a build or security analysis until fresh workflows run on this remediation PR head.
 
 ## Acceptance-gate register
 
