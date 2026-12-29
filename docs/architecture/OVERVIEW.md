@@ -16,10 +16,10 @@
 - `com.askdube.core.prompts` — `SkillRegistry` loading versioned `assets/prompts/manifest.json`, system prompts, policies, JSON schemas, and 17 legal skills.
 - `com.askdube.core.documents` — SAF streaming ingestion, SHA-256 hashing, PDF/DOCX/XLSX/PPTX/RTF/CSV/HTML/TXT/Image extractors, manual OCR transcription.
 - `com.askdube.core.rag` — Matter-scoped SQLite FTS5 retrieval, verified citation resolver, prompt-injection sanitizer.
-- `com.askdube.core.ai` — `LocalInferenceManager` lifecycle for `Qwen3-0.6B` / Cactus Compute JNI, explicit truthfulness guard when `libcactus.so` or artifact is absent.
+- `com.askdube.core.ai` — `LocalInferenceManager` lifecycle for `Qwen3-0.6B` / Cactus Compute JNI, explicit truthfulness guard when `libcactus_engine.so` or artifact is absent.
 - `com.askdube.core.forensics` — 9-stage deterministic audit engine (`ForensicAuditEngine`).
 - `com.askdube.core.research` — PII redactor + Cloudflare Gateway / SAFLII fallback (`LegalResearchService`).
-- `com.askdube.core.drafting` — 19 South African legal templates across 12 categories, `DraftQaAnalyzer`, multi-format SAF exporter (`PDF`, `MARKDOWN`, `TXT`, `HTML`, `RTF`, `CSV`).
+- `com.askdube.core.drafting` — 19 South African legal templates across 12 categories, `DraftQaAnalyzer`, multi-format SAF exporter (PDF, DOCX, PPTX, XLSX, CSV, Markdown, TXT, HTML, RTF).
 - `com.askdube.core.storage` — Provider abstractions for SAF, Local Encrypted Vault, AWS SigV4 S3/R2/B2/MinIO, and public OAuth 2.0 PKCE clients.
 - `com.askdube.core.work` — WorkManager workers for background ingestion & zero-knowledge encrypted cloud sync.
 - `com.askdube.ui.*` — Material 3 theme, adaptive Compact/Expanded screens, navigation routes (`AskDubeRoute`).
