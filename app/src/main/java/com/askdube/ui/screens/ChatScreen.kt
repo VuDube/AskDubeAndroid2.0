@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.askdube.core.ai.InferenceStatusSnapshot
+import com.askdube.core.ai.ModelLifecycleState
 import com.askdube.core.common.DateTimeUtils
 import com.askdube.core.database.ChatMessageEntity
 import com.askdube.core.database.ConversationEntity
