@@ -46,6 +46,7 @@ data class ModelDescriptor(
     val pinnedRevision: String = "595bcb0",
     val runtimeName: String = "Cactus Engine v2.2.1 Android ARM64 JNI (compatibility proof pending)",
     val quantisation: String = "INT4 CACT archive (Cactus runtime compatibility not yet validated)",
+    val weightVersion: String = "1.14",
     val approxSizeBytes: Long = 376_414_357L,
     val minRamBytes: Long = 1_200_000_000L,
     val contextWindowTokens: Int = 2048,
