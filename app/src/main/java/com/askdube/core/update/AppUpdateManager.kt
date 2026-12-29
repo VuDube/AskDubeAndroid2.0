@@ -1,11 +1,11 @@
 package com.askdube.core.update
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.askdube.BuildConfig
 import com.askdube.core.datastore.NetworkAccessPolicy
 import kotlinx.coroutines.Dispatchers
@@ -92,7 +92,6 @@ class AppUpdateManager(
         private const val READ_TIMEOUT_MS = 30_000
         private const val MAX_MANIFEST_BYTES = 32 * 1024L
         private const val MAX_APK_BYTES = 300L * 1024L * 1024L
-        private const val APK_MIME = "application/vnd.android.package-archive"
     }
 
     suspend fun checkForUpdate(): AppUpdateManifest? = withContext(Dispatchers.IO) {
@@ -333,19 +332,62 @@ class AppUpdateManager(
                 throw failure
             }
 
-            val contentUri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.updates.fileprovider",
-                apkFile
-            )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(contentUri, APK_MIME)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            // Install through PackageInstaller.Session. The APK is streamed from app-private
+            // storage into the system installer session; no ACTION_VIEW APK hand-off is used.
+            val packageInstaller = context.packageManager.packageInstaller
+            val sessionParams = android.content.pm.PackageInstaller.SessionParams(
+                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            ).apply {
+                setAppPackageName(BuildConfig.APPLICATION_ID)
+                setSize(apkFile.length())
             }
-            check(installIntent.resolveActivity(context.packageManager) != null) {
-                "No Android package installer is available on this device."
+            val sessionId = packageInstaller.createSession(sessionParams)
+            try {
+                packageInstaller.openSession(sessionId).use { session ->
+                    val writeDigest = MessageDigest.getInstance("SHA-256")
+                    var writtenBytes = 0L
+                    session.openWrite("AskDube-${safeVersion}.apk", 0L, apkFile.length()).use { output ->
+                        BufferedInputStream(apkFile.inputStream()).use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                writtenBytes += count
+                                require(writtenBytes <= update.apkSizeBytes) {
+                                    "APK changed after verification; installation was cancelled."
+                                }
+                                writeDigest.update(buffer, 0, count)
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                        session.fsync(output)
+                    }
+                    val copiedDigest = writeDigest.digest().joinToString("") { "%02x".format(it) }
+                    require(writtenBytes == update.apkSizeBytes && copiedDigest == update.sha256) {
+                        "APK integrity changed while staging the PackageInstaller session."
+                    }
+
+                    val callback = Intent(context, ApkInstallStatusReceiver::class.java).apply {
+                        action = ApkInstallStatusReceiver.ACTION_INSTALL_STATUS
+                    }
+                    val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            PendingIntent.FLAG_MUTABLE
+                        } else {
+                            0
+                        }
+                    val statusPendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        sessionId,
+                        callback,
+                        pendingFlags
+                    )
+                    session.commit(statusPendingIntent.intentSender)
+                }
+            } catch (failure: Throwable) {
+                packageInstaller.abandonSession(sessionId)
+                throw failure
             }
-            context.startActivity(installIntent)
             AppUpdateInstallOutcome.INSTALLER_LAUNCHED
         }
     }
