@@ -10,10 +10,12 @@ MAX_QUERY_CHARS = "320"
 MAX_FETCH_BYTES = "131072"
 ASKDUBE_RELEASES_OWNER = "VuDube"
 ASKDUBE_RELEASES_REPOSITORY = "AskDubeAndroid2.0"
+# Remote research stays disabled until authentication, privacy and distributed rate limits pass acceptance.
+RESEARCH_GATEWAY_ENABLED = "false"
 
 # Secrets MUST be configured via `wrangler secret put` and NEVER committed here:
 # - BRAVE_API_KEY
 # - EXA_API_KEY
-# - PASSKEY_RP_ID
-# - PASSKEY_ORIGIN
+# PASSKEY_RP_ID and PASSKEY_ORIGIN are non-secret runtime variables, not secrets.
+# Do not configure them until complete WebAuthn verification is implemented and accepted.
 # - ASKDUBE_RELEASES_TOKEN (optional for public releases; required only if the release repository is private; fine-grained Contents: read)
