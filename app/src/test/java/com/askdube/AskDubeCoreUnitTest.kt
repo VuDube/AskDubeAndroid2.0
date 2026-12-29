@@ -22,6 +22,7 @@ import com.askdube.core.ai.shouldRecheckModelDownloadNetworkPolicy
 import com.askdube.core.ai.MODEL_DOWNLOAD_POLICY_RECHECK_INTERVAL_BYTES
 import com.askdube.core.storage.isValidS3Endpoint
 import com.askdube.core.storage.isValidS3ObjectKey
+import com.askdube.core.storage.encodeS3QueryValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -166,6 +167,12 @@ class AskDubeCoreUnitTest {
         assertFalse(isValidS3Endpoint("https://user:password@storage.example.invalid"))
         assertFalse(isValidS3Endpoint("https://storage.example.invalid?redirect=https://attacker.invalid"))
         assertFalse(isValidS3Endpoint("https://storage.example.invalid#fragment"))
+    }
+
+    @Test
+    fun s3ListPrefix_isEncodedAsSingleQueryComponent() {
+        assertEquals("matter%2Fprivate%20files%2Bfinal%3F%26%3D", encodeS3QueryValue("matter/private files+final?&="))
+        assertEquals("%7Euser", encodeS3QueryValue("~user"))
     }
 
     @Test

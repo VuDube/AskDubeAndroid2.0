@@ -20,6 +20,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.net.URLEncoder
 import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
@@ -202,6 +203,12 @@ internal fun isValidS3Endpoint(endpoint: String): Boolean {
         uri.fragment == null
 }
 
+/** Encode an S3 ListObjectsV2 prefix as an RFC 3986 query-component value. */
+internal fun encodeS3QueryValue(value: String): String =
+    URLEncoder.encode(value, Charsets.UTF_8.name())
+        .replace("+", "%20")
+        .replace("%7E", "~")
+
 /** Accept only opaque object keys minted by AskDube; reject traversal and URL syntax. */
 internal fun isValidS3ObjectKey(objectKey: String): Boolean =
     objectKey.matches(Regex("^askdube/(?:unassigned|[a-f0-9]{12})/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\.akd1$")) &&
@@ -265,7 +272,7 @@ class S3CompatibleStorageProvider(
     override suspend fun listObjects(prefix: String): Result<List<RemoteObjectDescriptor>> = withContext(Dispatchers.IO) {
         runCatching {
             requireNetworkAccess()
-            val query = if (prefix.isBlank()) "list-type=2&max-keys=50" else "list-type=2&max-keys=50&prefix=${prefix}"
+            val query = if (prefix.isBlank()) "list-type=2&max-keys=50" else "list-type=2&max-keys=50&prefix=${encodeS3QueryValue(prefix)}"
             val urlStr = "${config.endpoint.trimEnd('/')}/${config.bucket}?$query"
             val headers = signAwsV4("GET", urlStr, sha256Hex(ByteArray(0)))
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
