@@ -50,7 +50,17 @@ These are pull-request event runs, not release-event runs on a protected `main` 
 
 No native Cactus library or model was added in this pass. Current upstream evidence documents Android ARM64 builds via `cactus build --android` and Kotlin/JNI bindings, but the Cactus upstream issue #795 remains open and reports that the published Android AAR 1.4.3-beta cannot load the published Cactus model weight format; the issue also reports that engine v2.1.0 source did not yet read the relevant tensor flags. The current Qwen3-0.6B model repository is updated beyond the issue's original model version, but no authoritative compatibility proof was found tying a specific Android runtime build to the exact currently published Qwen3-0.6B INT4 weights. Therefore, selecting an AAR, pinning a model revision, or declaring the adapter integrated would be an unsupported assumption. The correct next step is an upstream-version-pinned Android ARM64 compatibility proof on the actual Redmi 15C, followed by JNI integration only after load/generate/unload tests pass. The existing runtime truthfulness guard remains disabled.
 
-No claim is made that the PackageInstaller remediation, model runtime, or new workflow changes have passed a build or security analysis until fresh workflows run on this remediation PR head.
+Additional release-control implementation after the first verification run:
+
+12. Refactored the signed release workflow into three ordered jobs: build/sign candidate on GitHub-hosted infrastructure; install and smoke-test that exact APK on the physical Redmi 15C through a trusted self-hosted Windows runner; publish the exact same APK only if physical-device acceptance succeeds.
+13. Added `docs/testing/REDMI_15C_SELF_HOSTED_RUNNER.md` with the one-time USB/ADB runner setup and evidence contract. The runner must be labelled `redmi15c`; it must not uninstall the existing app or clear app data.
+14. Added `scripts/verify_release_readiness.py` and wired it into the production release workflow. It fails closed unless the reviewed Cactus adapter is integrated, the exact INT4 model revision/size/HTTPS URL/SHA-256 are pinned and validated, and a valid ELF64 AArch64 `libcactus_engine.so` is packaged. The current code intentionally fails this gate because the runtime/model pairing remains unresolved.
+15. Added a CI Python syntax check for the release-readiness gate.
+16. Added a release-notes legal-use disclosure consistent with the product owner's instruction that practitioner review occurs after delivery.
+
+The latest remediation PR head is `b8df5597a838d71e2895d72f85fbfa4494f03b1a`. Fresh AskDube CI, instrumentation and CodeQL runs have been queued for that exact head. The earlier head `a2d4a54dcb5743267bf0cf0347223d8232f1d620` passed AskDube CI and both CodeQL analyses; its emulator instrumentation was still running when subsequent workflow changes superseded that head. Do not treat those earlier results as acceptance for the latest commit.
+
+No claim is made that the PackageInstaller remediation, physical-device gate, or Cactus runtime have passed final acceptance until the latest workflows and a real Redmi 15C run complete.
 
 ## Acceptance-gate register
 
