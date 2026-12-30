@@ -14,15 +14,19 @@ on:
 permissions:
   contents: write
   actions: read
+  security-events: read
 
 concurrency:
   group: askdube-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build-and-release:
-    name: Verify, sign and publish direct-download APK
+  build-signed-candidate:
+    name: Verify, sign and stage release candidate
     runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.release.outputs.version_name }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - name: Checkout full history and tags
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # pinned release
@@ -62,6 +66,15 @@ jobs:
           done
           echo "All required push-event workflows passed on exact release commit ${GITHUB_SHA}."
 
+          # A successful CodeQL workflow only proves analysis completed. Refuse release
+          # while any open High/Critical code-scanning alert remains on the repository.
+          OPEN_HIGH_CRITICAL_ALERTS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100" | jq -s '[.[][] | select(.rule.severity == "critical" or .rule.severity == "high")] | length')"
+          if [[ "${OPEN_HIGH_CRITICAL_ALERTS}" -ne 0 ]]; then
+            echo "::error::${OPEN_HIGH_CRITICAL_ALERTS} open High/Critical code-scanning alert(s) remain. Resolve or formally disposition each alert before production signing."
+            exit 1
+          fi
+          echo "No open High/Critical code-scanning alerts remain."
+
       - name: Set up JDK 21
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # pinned release
         with:
@@ -74,6 +87,9 @@ jobs:
           node-version: '22.18'
       - name: Run gateway tests
         run: node --experimental-strip-types --test backend/research-gateway/test/gateway.test.mjs
+
+      - name: Require verified Cactus/Qwen3 ARM64 runtime and pinned INT4 artifact
+        run: python3 scripts/verify_release_readiness.py
 
       - name: Validate release version and signing configuration
         id: release
@@ -218,6 +234,11 @@ jobs:
             echo "- Android may ask you to allow installation from the app or browser used to download it."
             echo "- Existing installations can update only when the APK is signed with the same persistent AskDube release key."
             echo
+            echo "## Legal-use notice"
+            echo
+            echo "- AskDube is a legal research, document and litigation-support tool; automated outputs and templates are not approved legal advice."
+            echo "- South African legal practitioner review is scheduled after successful APK delivery and installation, as directed by the product owner. Verify legal authorities, templates and outputs with a qualified practitioner before relying on them."
+            echo
             echo "## Integrity"
             echo
             echo "- SHA-256 checksum: see **SHA256SUMS.txt**."
@@ -245,19 +266,16 @@ jobs:
         env:
           VERSION_NAME: ${{ steps.release.outputs.version_name }}
 
-      - name: Publish GitHub Release with APK asset (not a ZIP package)
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # pinned release
+      - name: Upload signed release candidate for physical-device acceptance
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned release
         with:
-          tag_name: ${{ steps.release.outputs.tag_name }}
-          target_commitish: ${{ github.sha }}
-          name: AskDube ${{ steps.release.outputs.version_name }}
-          body_path: dist/release-notes.md
-          files: |
+          name: askdube-signed-candidate-${{ steps.release.outputs.version_name }}
+          path: |
             dist/AskDube-*.apk
             dist/SHA256SUMS.txt
-          fail_on_unmatched_files: true
-          generate_release_notes: false
-          make_latest: true
+            dist/release-notes.md
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Remove temporary signing material
         if: always()
@@ -265,3 +283,147 @@ jobs:
           if [[ -n "${{ steps.release.outputs.keystore_path }}" ]]; then
             rm -f "${{ steps.release.outputs.keystore_path }}"
           fi
+
+  redmi15c-device-acceptance:
+    name: Install and smoke-test on Xiaomi Redmi 15C 4G
+    needs: build-signed-candidate
+    # Register a trusted Windows self-hosted runner with the custom "redmi15c" label
+    # and attach the physical handset over USB with USB debugging enabled.
+    runs-on: [self-hosted, Windows, X64, redmi15c]
+    timeout-minutes: 30
+    steps:
+      - name: Download the exact signed candidate built by this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: askdube-signed-candidate-${{ needs.build-signed-candidate.outputs.version_name }}
+          path: dist
+
+      - name: Verify handset identity, install without uninstalling, launch and collect bounded evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
+            throw "Android Platform Tools (adb) are not installed or are not on PATH on the redmi15c runner."
+          }
+
+          $deviceRows = @(& adb devices | Select-Object -Skip 1 | Where-Object { $_ -match "\sdevice$" })
+          if ($deviceRows.Count -ne 1) {
+            throw "Exactly one authorised USB Android device must be connected. Found $($deviceRows.Count)."
+          }
+          $serial = ($deviceRows[0] -split "\s+")[0]
+
+          $model = (& adb -s $serial shell getprop ro.product.model | Out-String).Trim()
+          $marketName = (& adb -s $serial shell getprop ro.product.marketname | Out-String).Trim()
+          $abi = (& adb -s $serial shell getprop ro.product.cpu.abi | Out-String).Trim()
+          $androidRelease = (& adb -s $serial shell getprop ro.build.version.release | Out-String).Trim()
+          $sdk = (& adb -s $serial shell getprop ro.build.version.sdk | Out-String).Trim()
+          if ("$model $marketName" -notmatch "Redmi\s+15C|25078RA3EA") {
+            throw "Connected device is not positively identified as Xiaomi Redmi 15C 4G. model='$model' marketName='$marketName'."
+          }
+          if ($abi -ne "arm64-v8a") {
+            throw "Expected arm64-v8a; connected device reports '$abi'."
+          }
+
+          $memLine = (& adb -s $serial shell cat /proc/meminfo | Select-String "^MemTotal:").Line
+          $physicalRamKb = [int64]([regex]::Match($memLine, "\d+").Value)
+          if ($physicalRamKb -lt 3000000 -or $physicalRamKb -gt 4500000) {
+            throw "Physical MemTotal is outside the expected 4 GB handset range: $physicalRamKb kB. Virtual/zRAM is not counted."
+          }
+
+          $apkFiles = @(Get-ChildItem -Path "dist" -Filter "AskDube-*.apk" -File)
+          if ($apkFiles.Count -ne 1) {
+            throw "Expected exactly one signed AskDube APK candidate; found $($apkFiles.Count)."
+          }
+          $apk = $apkFiles[0]
+          $checksumLine = Get-Content "dist/SHA256SUMS.txt" | Select-Object -First 1
+          $expectedSha = ($checksumLine -split "\s+")[0].ToLowerInvariant()
+          $actualSha = (Get-FileHash -Path $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expectedSha -ne $actualSha) {
+            throw "Signed APK SHA-256 does not match the candidate checksum."
+          }
+
+          # Do not uninstall or clear app data. An incompatible signing identity must fail safely.
+          & adb -s $serial install -r $apk.FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "Android rejected the signed APK update. No uninstall or data wipe was attempted."
+          }
+
+          & adb -s $serial shell am force-stop com.aistudio.askdube.legalza
+          & adb -s $serial logcat -c
+          $launch = & adb -s $serial shell am start -W -n com.aistudio.askdube.legalza/com.askdube.MainActivity 2>&1
+          if (($launch -join "`n") -notmatch "Status:\s+ok") {
+            throw "AskDube did not report a successful Activity launch: $($launch -join ' ')"
+          }
+          Start-Sleep -Seconds 8
+          $appPid = (& adb -s $serial shell pidof com.aistudio.askdube.legalza | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($appPid)) {
+            throw "AskDube process is not running after launch."
+          }
+
+          $memInfo = & adb -s $serial shell dumpsys meminfo com.aistudio.askdube.legalza
+          $pssLine = ($memInfo | Select-String "TOTAL PSS").Line
+          if ([string]::IsNullOrWhiteSpace($pssLine)) {
+            throw "Unable to read AskDube process PSS memory from dumpsys meminfo."
+          }
+          $processLog = & adb -s $serial logcat -d -t 2500 "--pid=$appPid"
+          $fatalLines = @($processLog | Select-String "FATAL EXCEPTION|OutOfMemoryError|ANR in")
+          if ($fatalLines.Count -gt 0) {
+            throw "AskDube emitted a fatal crash, OOM or ANR marker during the physical-device smoke test."
+          }
+          $thermalOutput = & adb -s $serial shell dumpsys thermalservice 2>$null
+          $thermalSummary = (($thermalOutput | Select-String "Current thermal status|Thermal Status").Line -join "; ")
+          $versionInfo = (& adb -s $serial shell dumpsys package com.aistudio.askdube.legalza | Select-String "versionName=|versionCode=").Line -join "; "
+
+          $report = @"
+          # Redmi 15C physical-device acceptance
+
+          - Device model: $model
+          - Market name: $marketName
+          - ABI: $abi
+          - Android release / SDK: $androidRelease / $sdk
+          - Physical RAM (MemTotal): $physicalRamKb kB (zRAM/virtual RAM excluded)
+          - Installed package version: $versionInfo
+          - APK: $($apk.Name)
+          - APK SHA-256: $actualSha
+          - Activity launch: PASS
+          - Process alive after launch: PASS (PID $appPid)
+          - Process memory: $pssLine
+          - Thermal summary: $thermalSummary
+          - Fatal/OOM/ANR markers in app process log: 0
+          - Data handling: existing app data was not wiped; install used adb install -r only.
+          "@
+          New-Item -ItemType Directory -Force -Path "device-evidence" | Out-Null
+          $report | Set-Content -Path "device-evidence/redmi15c-acceptance.md" -Encoding UTF8
+
+      - name: Upload physical-device acceptance evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned release
+        with:
+          name: askdube-redmi15c-acceptance
+          path: device-evidence/redmi15c-acceptance.md
+          if-no-files-found: error
+          retention-days: 90
+
+  publish-release:
+    name: Publish the exact APK that passed Redmi 15C acceptance
+    needs: [build-signed-candidate, redmi15c-device-acceptance]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the verified candidate and release notes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: askdube-signed-candidate-${{ needs.build-signed-candidate.outputs.version_name }}
+          path: dist
+
+      - name: Publish GitHub Release with the same physically tested APK
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # pinned release
+        with:
+          tag_name: ${{ needs.build-signed-candidate.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
+          name: AskDube ${{ needs.build-signed-candidate.outputs.version_name }}
+          body_path: dist/release-notes.md
+          files: |
+            dist/AskDube-*.apk
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          generate_release_notes: false
+          make_latest: true

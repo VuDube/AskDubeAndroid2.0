@@ -42,16 +42,19 @@ enum class ModelLifecycleState {
 
 data class ModelDescriptor(
     val modelId: String = "Qwen3-0.6B",
-    val pinnedRevision: String = "UNRESOLVED — exact Cactus-compatible model revision not pinned",
-    val runtimeName: String = "Cactus Engine native Android build (ARM64 JNI)",
-    val quantisation: String = "UNVERIFIED — final Cactus model quantisation pending",
-    val approxSizeBytes: Long = 0L,
+    // Hugging Face verified commit for the exact INT4 archive. Runtime compatibility remains unverified.
+    val pinnedRevision: String = "595bcb0",
+    val runtimeName: String = "Cactus Engine Android ARM64 source build (exact version and compatibility proof pending)",
+    val quantisation: String = "INT4 CACT archive (Cactus runtime compatibility not yet validated)",
+    val weightVersion: String = "1.14",
+    val approxSizeBytes: Long = 376_414_357L,
     val minRamBytes: Long = 1_200_000_000L,
     val contextWindowTokens: Int = 2048,
-    val licence: String = "Apache-2.0 (model family; exact artifact licence review pending)",
-    val artifactFileName: String = "qwen3-0.6b-cactus.model",
-    val defaultSourceUrl: String = "",
-    val expectedSha256: String? = null,
+    val licence: String = "Apache-2.0",
+    val artifactFileName: String = "qwen3-0.6b-int4.zip",
+    val defaultSourceUrl: String = "https://huggingface.co/Cactus-Compute/Qwen3-0.6B/resolve/595bcb0/weights/qwen3-0.6b-int4.zip",
+    val expectedSha256: String? = "2f4f5e3b91fc62168e66a592d09cfd1792a0b96e1994d46b5de77ddebbf94427",
+    // Keep false until the pinned runtime can load this exact archive and pass Redmi 15C inference tests.
     val artifactValidated: Boolean = false
 )
 
@@ -213,7 +216,7 @@ class LocalInferenceManager(
             ModelLifecycleState.DOWNLOAD_PAUSED ->
                 "Download paused at ${DateTimeUtils.formatBytes(partFile.length())}. Tap Resume to continue."
             else ->
-                "Qwen3-0.6B is not installed. Download is deliberately disabled until a Cactus-compatible ARM64 artifact, exact revision, licence, size and SHA-256 digest are validated. FTS5 retrieval and deterministic legal workflows remain available offline."
+                "Qwen3-0.6B is not installed. Its INT4 archive revision, size, licence and SHA-256 are pinned, but download remains deliberately disabled until Cactus Engine compatibility, safe archive extraction, the ARM64 JNI adapter and on-device load/generate/unload tests are validated. FTS5 retrieval and deterministic legal workflows remain available offline."
         }
 
         return InferenceStatusSnapshot(

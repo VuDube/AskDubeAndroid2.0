@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, codex/askdube-integration-2026-12-16 ]
   workflow_dispatch:
 
 permissions:
@@ -38,6 +38,24 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: "false"
+
+      - name: Syntax-check production release readiness gate
+        run: python3 -m py_compile scripts/verify_release_readiness.py
+
+      - name: Verify production gate fails closed while Cactus runtime is incomplete
+        run: |
+          set +e
+          python3 scripts/verify_release_readiness.py > "${RUNNER_TEMP}/askdube-release-readiness.log" 2>&1
+          readiness_status=$?
+          set -e
+          if [[ "${readiness_status}" -eq 0 ]]; then
+            echo "::error::Production readiness gate unexpectedly passed without a verified Cactus runtime."
+            exit 1
+          fi
+          grep -q "CactusNativeBridge must contain a reviewed, integrated adapter flag set to true" "${RUNNER_TEMP}/askdube-release-readiness.log"
+          grep -q "production ARM64 libcactus_engine.so is missing" "${RUNNER_TEMP}/askdube-release-readiness.log"
+          grep -q "ModelDescriptor.artifactValidated must be true" "${RUNNER_TEMP}/askdube-release-readiness.log"
+          echo "PASS: production release is correctly blocked until the Cactus adapter, ARM64 library and model compatibility proof exist."
 
       - name: Validate GitHub Actions workflows with pinned actionlint
         shell: bash
