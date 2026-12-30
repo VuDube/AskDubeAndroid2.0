@@ -34,7 +34,7 @@ def main() -> int:
     ):
         errors.append("CactusNativeBridge must contain a reviewed, integrated adapter flag set to true.")
 
-    revision = weight_version = digest = None
+    revision = weight_version = digest = runtime_name = None
     descriptor = re.search(r"data\s+class\s+ModelDescriptor\s*\((?P<body>.*?)\n\)", source, re.S)
     body = descriptor.group("body") if descriptor else ""
     if not descriptor:
@@ -154,7 +154,7 @@ def main() -> int:
                 actual_library_sha = hashlib.sha256(NATIVE.read_bytes()).hexdigest()
                 if actual_library_sha.lower() != library_sha.lower():
                     errors.append("Cactus build metadata SHA-256 does not match libcactus_engine.so.")
-        except (OSError, json.JSONDecodeError, TypeError) as exc:
+        except (OSError, json.JSONDecodeError, TypeError, AttributeError) as exc:
             errors.append(f"Cactus engine build metadata is invalid: {exc}")
 
     if errors:
