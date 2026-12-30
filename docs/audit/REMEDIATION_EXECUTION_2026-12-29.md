@@ -89,3 +89,46 @@ Per the product owner's explicit instruction on 29 December 2026, South African 
 ## Release decision
 
 **NO-GO at the current execution checkpoint.** No production APK is approved or published by this execution. A debug APK and green PR workflows are not production release evidence. Do not bypass the release workflow, invent signing inputs, rotate existing keys, enable incomplete cloud/passkey/gateway features, or mark blocked gates as passed.
+
+
+## 30 December 2026 — resumed verification and Cactus gate correction
+
+### Exact remediation-head workflow results
+
+The prior checkpoint's pending workflows subsequently completed successfully on commit `90d2c045ba2c513363c4a6c911ba8d456437d46b`:
+
+| Workflow | Run ID | Result |
+|---|---:|---|
+| AskDube CI | 52604100335 | **Success** — JVM/Robolectric, Android lint, debug APK assembly, gateway tests, secret-pattern scan, full-history Gitleaks, actionlint and fail-closed readiness-gate check all passed. |
+| Android native instrumentation | 52604100279 | **Success** — SQLCipher/Room instrumentation on the configured emulator passed. |
+| CodeQL | 52604100363 | **Success** — Java/Kotlin analysis and JavaScript/TypeScript analysis completed. The PR CodeQL check reported no new alerts in code changed by PR #6. |
+
+This proves automated checks for that exact commit only. The CodeQL check's “no new alerts in code changed by this pull request” result is not proof that every pre-existing repository alert is closed. The repository's rulesets endpoint returned an empty list; the connected GitHub integration could not read branch protection because GitHub returned HTTP 403. Therefore main-branch protection and the pre-existing APK installation alert's final disposition remain unverified. The release workflow continues to fail closed on open High/Critical code-scanning alerts.
+
+### Cactus upstream evidence — corrected runtime selection
+
+A further upstream check identified an important version/provenance distinction:
+
+- Cactus's Android build documentation describes building `libcactus_engine.so` for Android ARM64 with `cactus build --android`, and its Kotlin documentation describes the JNI bridge and the native init/complete/destroy lifecycle: https://docs.cactuscompute.com/v2.2.1/android/ and https://docs.cactuscompute.com/v2.2.1/kotlin/
+- The `cactus-engine 2.2.2` PyPI release lists Linux ARM64 and macOS ARM64 Python wheels, but no Android wheel; PyPI also reports no build provenance for those release files: https://pypi.org/project/cactus-engine/2.2.2/
+- Cactus's compatibility guidance says model weight-format tags must be matched to a runtime that supports them; a package's ordinary semantic version is not itself a substitute for an exact model-format compatibility proof: https://docs.cactuscompute.com/latest/docs/compatibility/
+- Upstream issue #795 reports a weight-format incompatibility in the published Android AAR 1.4.3-beta. It is a warning that must be tested against the exact source-built engine and exact model archive; it does not establish that every later source build is incompatible: https://github.com/cactus-compute/engine/issues/795
+- The pinned Qwen3-0.6B INT4 archive remains at HF revision `595bcb0`, but no real native model load/generation run against that archive has been produced.
+
+Accordingly, the app's runtime descriptor no longer labels Cactus Engine v2.2.2 as the Android candidate. It now says the Android ARM64 source-build version remains unverified. No AAR, Python wheel, or Linux ARM64 wheel is being misrepresented as an Android JNI library. The native adapter flag remains false, artifact validation remains false, no model download is enabled, and no remote inference fallback is introduced.
+
+### Release-gate correction
+
+The previous readiness script compared the Cactus engine package semantic version numerically with the Hugging Face weight version. Those are not guaranteed to be the same version namespace. That comparison has been removed.
+
+The release gate now requires an explicit `modelCompatibility` proof object in `cactus-engine-build.json`, including exact model revision, weight version, archive SHA-256, successful native load and generation tests, offline-inference success, target device identity, and the path plus SHA-256 of a repository-stored device report. The report is re-read and its model revision, weight version, archive digest, device ABI, load/generate result and offline result are independently checked. This deliberately makes it impossible to satisfy the production gate merely by choosing a numerically larger runtime version.
+
+The gate remains expected to fail today: the adapter, Android native library, model compatibility report and on-device inference evidence do not exist yet. The current runtime descriptor's unverified wording is intentional.
+
+### Current branch state and release decision
+
+The above checks were for commit `90d2c045ba2c513363c4a6c911ba8d456437d46b`. Follow-up commits have since been added to the same PR #6 branch to correct the version-comparison flaw and remove the unsupported runtime-version label. Those later commits require their own fresh CI, instrumentation and CodeQL results before they can be treated as verified.
+
+PR #6 remains a draft, open and unmerged, based on `codex/askdube-integration-2026-12-16`. No changes have been made to `main`; no production key was read or rotated; no Cloudflare deployment was performed; no physical Redmi 15C run has been recorded; and no production APK has been signed or published.
+
+**Release decision remains NO-GO.** The automated checks on the earlier head are positive evidence, but they do not close the new commits' verification, Cactus integration, existing alert disposition, protected-main, owner-secret, physical-device, or other product acceptance gates.
