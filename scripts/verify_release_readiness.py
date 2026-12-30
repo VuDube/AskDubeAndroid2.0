@@ -34,6 +34,7 @@ def main() -> int:
     ):
         errors.append("CactusNativeBridge must contain a reviewed, integrated adapter flag set to true.")
 
+    revision = weight_version = digest = None
     descriptor = re.search(r"data\s+class\s+ModelDescriptor\s*\((?P<body>.*?)\n\)", source, re.S)
     body = descriptor.group("body") if descriptor else ""
     if not descriptor:
