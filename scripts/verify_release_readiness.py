@@ -90,11 +90,57 @@ def main() -> int:
                 errors.append("Cactus engineVersion must be pinned as exact semantic version X.Y.Z.")
             elif not runtime_name or runtime_version not in runtime_name:
                 errors.append("Cactus build metadata engineVersion must match the runtime version declared in ModelDescriptor.")
-            elif descriptor and weight_version:
-                runtime_parts = tuple(int(part) for part in runtime_version.split("."))
-                weight_parts = tuple(int(part) for part in weight_version.split(".")) + (0,)
-                if runtime_parts < weight_parts:
-                    errors.append("Cactus runtime version is older than the pinned Hugging Face weight version.")
+            # Engine package semver and model weight-format version are separate
+            # version namespaces. Never compare e.g. engine 2.2.2 numerically with
+            # a Hugging Face weight tag 1.14. Require an exact, test-backed pairing.
+            compatibility = metadata.get("modelCompatibility")
+            if not isinstance(compatibility, dict):
+                errors.append("Cactus build metadata must contain a modelCompatibility proof object.")
+            else:
+                if compatibility.get("modelRevision") != revision:
+                    errors.append("Cactus compatibility proof modelRevision does not match the pinned model commit.")
+                if compatibility.get("weightVersion") != weight_version:
+                    errors.append("Cactus compatibility proof weightVersion does not exactly match ModelDescriptor.")
+                if str(compatibility.get("artifactSha256", "")).lower() != str(digest or "").lower():
+                    errors.append("Cactus compatibility proof artifact SHA-256 does not match the pinned archive.")
+                if compatibility.get("loadTestPassed") is not True:
+                    errors.append("The exact pinned model must pass a real native load test.")
+                if compatibility.get("generateTestPassed") is not True:
+                    errors.append("The exact pinned model must pass a real native text-generation test.")
+                if compatibility.get("offlineInferencePassed") is not True:
+                    errors.append("The exact pinned model must pass inference with network access disabled.")
+                if compatibility.get("deviceModel") != "Redmi 15C 4G":
+                    errors.append("Model compatibility must be demonstrated on the target Redmi 15C 4G.")
+                report_path = compatibility.get("testReportPath", "")
+                report_sha = compatibility.get("testReportSha256", "")
+                if not isinstance(report_path, str) or not report_path:
+                    errors.append("A repository-stored Redmi 15C model compatibility report path is required.")
+                else:
+                    report_file = (ROOT / report_path).resolve()
+                    if not report_file.is_relative_to(ROOT) or not report_file.is_file():
+                        errors.append("The Redmi 15C model compatibility report is missing or outside the repository.")
+                    else:
+                        actual_report_sha = hashlib.sha256(report_file.read_bytes()).hexdigest()
+                        if not re.fullmatch(r"[0-9a-fA-F]{64}", str(report_sha)):
+                            errors.append("The Redmi 15C model compatibility report SHA-256 is missing or invalid.")
+                        elif actual_report_sha.lower() != report_sha.lower():
+                            errors.append("The Redmi 15C model compatibility report SHA-256 does not match.")
+                        try:
+                            report = json.loads(report_file.read_text(encoding="utf-8"))
+                            if report.get("modelRevision") != revision:
+                                errors.append("The device report model revision does not match the pinned model.")
+                            if report.get("weightVersion") != weight_version:
+                                errors.append("The device report weight version does not match the pinned model.")
+                            if str(report.get("artifactSha256", "")).lower() != str(digest or "").lower():
+                                errors.append("The device report model archive SHA-256 does not match.")
+                            if report.get("deviceModel") != "Redmi 15C 4G" or report.get("abi") != "arm64-v8a":
+                                errors.append("The device report does not identify the target Redmi 15C ARM64 device.")
+                            if report.get("loadTest") != "passed" or report.get("generateTest") != "passed":
+                                errors.append("The device report does not record successful model load and generation.")
+                            if report.get("offlineInference") != "passed":
+                                errors.append("The device report does not prove inference succeeds without network access.")
+                        except (OSError, json.JSONDecodeError, AttributeError) as exc:
+                            errors.append(f"The Redmi 15C model compatibility report is invalid: {exc}")
             if not re.fullmatch(r"[0-9a-fA-F]{40}", source_commit):
                 errors.append("Cactus sourceCommit must be a full 40-character Git commit SHA.")
             if build_command != "cactus build --android":
