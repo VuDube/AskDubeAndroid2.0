@@ -44,7 +44,7 @@ data class ModelDescriptor(
     val modelId: String = "Qwen3-0.6B",
     // Hugging Face verified commit for the exact INT4 archive. Runtime compatibility remains unverified.
     val pinnedRevision: String = "595bcb0",
-    val runtimeName: String = "Cactus Engine v2.2.2 Android ARM64 JNI candidate (compatibility proof pending)",
+    val runtimeName: String = "Cactus Engine Android ARM64 source build (exact version and compatibility proof pending)",
     val quantisation: String = "INT4 CACT archive (Cactus runtime compatibility not yet validated)",
     val weightVersion: String = "1.14",
     val approxSizeBytes: Long = 376_414_357L,
